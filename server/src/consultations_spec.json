@@ -1,0 +1,196 @@
+{
+  "metrics": [
+    {
+      "title": "THIS WEEK",
+      "values": [
+        "THIS WEEK"
+      ]
+    },
+    {
+      "title": "REQUESTS",
+      "values": [
+        "REQUESTS"
+      ]
+    },
+    {
+      "title": "REVENUE THIS MONTH",
+      "values": [
+        "REVENUE THIS MONTH",
+        "\u20b982,999"
+      ]
+    },
+    {
+      "title": "AVERAGE RATING",
+      "values": [
+        "AVERAGE RATING",
+        "4.9"
+      ]
+    }
+  ],
+  "categories": [
+    "All",
+    "Love",
+    "Marriage",
+    "Career",
+    "Business",
+    "Health"
+  ],
+  "hours": [
+    "9 AM",
+    "10 AM",
+    "11 AM",
+    "12 PM",
+    "1 PM",
+    "2 PM",
+    "3 PM",
+    "4 PM",
+    "5 PM",
+    "6 PM",
+    "7 PM",
+    "8 PM"
+  ],
+  "sessions": [
+    {
+      "id": "s1",
+      "day": "MON",
+      "date": "26",
+      "time": "10 AM",
+      "client": "Kiran Desai",
+      "category": "Career",
+      "color": "blue",
+      "top": "58px",
+      "height": "34px"
+    },
+    {
+      "id": "s2",
+      "day": "MON",
+      "date": "26",
+      "time": "4 PM",
+      "client": "Sneha Pillai",
+      "category": "Love",
+      "color": "pink",
+      "top": "406px",
+      "height": "40.5px"
+    },
+    {
+      "id": "s3",
+      "day": "TUE",
+      "date": "27",
+      "time": "11:30 AM",
+      "client": "Vikram Rao",
+      "category": "Business",
+      "color": "yellow",
+      "top": "145px",
+      "height": "55px"
+    },
+    {
+      "id": "s4",
+      "day": "WED",
+      "date": "28",
+      "time": "3 PM",
+      "client": "Divya & Karthik",
+      "category": "Marriage",
+      "color": "purple",
+      "top": "348px",
+      "height": "40.5px"
+    },
+    {
+      "id": "s5",
+      "day": "THU",
+      "date": "29",
+      "time": "11 AM",
+      "client": "Ananya Rao",
+      "category": "Love",
+      "color": "pink",
+      "top": "116px",
+      "height": "40.5px",
+      "selected": true
+    },
+    {
+      "id": "s6",
+      "day": "THU",
+      "date": "29",
+      "time": "4 PM",
+      "client": "Live class",
+      "subtitle": "Life Path Numbers",
+      "category": "Live class",
+      "color": "lavender",
+      "top": "406px",
+      "height": "55px"
+    },
+    {
+      "id": "s7",
+      "day": "THU",
+      "date": "29",
+      "time": "6:30 PM",
+      "client": "Rahul Mehta",
+      "category": "Career",
+      "color": "blue",
+      "top": "551px",
+      "height": "34px"
+    },
+    {
+      "id": "s8",
+      "day": "FRI",
+      "date": "30",
+      "time": "12 PM",
+      "client": "Lakshmi Iyer",
+      "category": "Health",
+      "color": "teal",
+      "top": "174px",
+      "height": "40.5px"
+    },
+    {
+      "id": "s9",
+      "day": "SAT",
+      "date": "31",
+      "time": "10:30 AM",
+      "client": "Arvind Shetty",
+      "category": "Business",
+      "color": "yellow",
+      "top": "87px",
+      "height": "55px"
+    },
+    {
+      "id": "s10",
+      "day": "SAT",
+      "date": "31",
+      "time": "2 PM",
+      "client": "Pooja N",
+      "category": "Love",
+      "color": "pink",
+      "top": "290px",
+      "height": "40.5px"
+    }
+  ],
+  "requests": [
+    {
+      "id": "req-1",
+      "name": "Meera Joshi",
+      "category": "Marriage",
+      "price": "\u20b93,499",
+      "status": "paid",
+      "time": "Sat 31 Oct \u00b7 4:00 PM",
+      "question": "\u201cWe have two possible wedding dates and want help choosing.\u201d"
+    },
+    {
+      "id": "req-2",
+      "name": "Suresh Kumar",
+      "category": "Business",
+      "price": "\u20b94,999",
+      "status": "paid",
+      "time": "Mon 2 Nov \u00b7 11:00 AM",
+      "question": "\u201cShould I rename my company before raising funds?\u201d"
+    }
+  ],
+  "selected_session": {
+    "initials": "AR",
+    "name": "Ananya Rao",
+    "type": "Love consultation \u00b7 Completed",
+    "when": "Thu 29 \u00b7 11 AM",
+    "length": "45 min",
+    "format": "Video call",
+    "paid": "\u20b92,499 \u00b7 paid",
+    "question": "\u201cI want to understand why my relationships keep repeating the same pattern.\u201d"
+  }
+}

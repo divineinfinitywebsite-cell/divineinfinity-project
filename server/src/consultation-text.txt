@@ -1,0 +1,139 @@
+                  [p] Diviine Infinity
+                  [p] ADMIN
+              [p] MANAGE
+                  [span] Overview
+                  [span] Courses
+                  [span] Students
+                  [span] Consultations
+                  [span] Live classes
+                  [span] Payments
+                  [span] Coupons
+                  [span] Carts & wishlists
+              [p] ENGAGE
+                  [span] Horoscopes
+                  [span] Student questions
+                  [span] Announcements
+                  [span] Blogs
+                  [span] View website
+                  [span] Settings
+                  [span] Collapse menu
+                [h1] Consultations
+                    [div] Search clients, bookings…
+                    [span] 10
+                    [h2] Consultations
+                    [p] Your week of one-on-one sessions, and new requests waiting for you.
+                    [a] Availability & prices
+                    [div] Book for a client
+                      [p] THIS WEEK
+                      [p] sessions
+                      [p] 3 today
+                      [p] REQUESTS
+                      [p] waiting
+                      [p] confirm within 24 hours
+                      [p] REVENUE THIS MONTH
+                      [p] ₹82,999
+                      [p] 24 consultations
+                      [p] AVERAGE RATING
+                      [p] 4.9
+                      [p] from 58 reviews
+                        [h2] 26 Oct – 1 Nov 2026
+                        [div] Today
+                        [span] All
+                        [span] Love
+                        [span] Marriage
+                        [span] Career
+                        [span] Business
+                        [span] Health
+                        [span] MON
+                        [span] 26
+                        [span] TUE
+                        [span] 27
+                        [span] WED
+                        [span] 28
+                        [span] THU
+                        [span] 29
+                        [span] FRI
+                        [span] 30
+                        [span] SAT
+                        [span] 31
+                        [span] SUN
+                        [div] 9 AM
+                        [div] 10 AM
+                        [div] 11 AM
+                        [div] 12 PM
+                        [div] 1 PM
+                        [div] 2 PM
+                        [div] 3 PM
+                        [div] 4 PM
+                        [div] 5 PM
+                        [div] 6 PM
+                        [div] 7 PM
+                        [div] 8 PM
+                        [span] 10 AM
+                        [span] Kiran Desai
+                        [span] Career
+                        [span] 4 PM
+                        [span] Sneha Pillai
+                        [span] Love
+                        [span] 11:30 AM
+                        [span] Vikram Rao
+                        [span] Business
+                        [span] 3 PM
+                        [span] Divya & Karthik
+                        [span] Marriage
+                        [span] 11 AM
+                        [span] Ananya Rao
+                        [span] Love
+                        [span] 4 PM
+                        [span] Live class
+                        [span] Life Path Numbers
+                        [span] 6:30 PM
+                        [span] Rahul Mehta
+                        [span] Career
+                        [span] 12 PM
+                        [span] Lakshmi Iyer
+                        [span] Health
+                        [span] 10:30 AM
+                        [span] Arvind Shetty
+                        [span] Business
+                        [span] 2 PM
+                        [span] Pooja N
+                        [span] Love
+                        [div] DAY OFF
+                        [h2] Requests to confirm
+                        [span] waiting
+                        [span] Meera Joshi
+                        [span] Marriage
+                        [span] ₹3,499
+                        [p] paid
+                        [span] Sat 31 Oct · 4:00 PM
+                        [span] We have two possible wedding dates and want help choosing.
+                        [div] Confirm
+                        [div] Suggest new time
+                        [div] Decline
+                        [span] Suresh Kumar
+                        [span] Business
+                        [span] ₹4,999
+                        [p] paid
+                        [span] Mon 2 Nov · 11:00 AM
+                        [span] Should I rename my company before raising funds?
+                        [div] Confirm
+                        [div] Suggest new time
+                        [div] Decline
+                      [p] SELECTED SESSION
+                        [span] AR
+                        [span] Ananya Rao
+                        [span] Love consultation
+                        [span] Completed
+                        [p] When
+                        [span] Thu 29 · 11 AM
+                        [p] Length
+                        [span] 45 min
+                        [p] Format
+                        [span] Video call
+                        [p] Paid
+                        [span] ₹2,499 · paid
+                        [p] Their question
+                        [span] I want to understand why my relationships keep repeating the same pattern.
+                        [a] Open booking
+                        [a] WhatsApp

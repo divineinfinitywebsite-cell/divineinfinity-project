@@ -1,0 +1,82 @@
+{
+  "Kiran Desai": {
+    "width": "103.766px",
+    "height": "34px",
+    "background-color": "rgb(127, 179, 255)",
+    "border-color": "rgb(36, 26, 74)",
+    "border-radius": "8px",
+    "position": "absolute",
+    "color": "rgb(36, 26, 74)"
+  },
+  "Sneha Pillai": {
+    "width": "103.766px",
+    "height": "40.5px",
+    "background-color": "rgb(245, 154, 193)",
+    "border-color": "rgb(36, 26, 74)",
+    "border-radius": "8px",
+    "position": "absolute",
+    "color": "rgb(36, 26, 74)"
+  },
+  "Vikram Rao": {
+    "width": "103.778px",
+    "height": "55px",
+    "background-color": "rgb(242, 201, 76)",
+    "border-color": "rgb(36, 26, 74)",
+    "border-radius": "8px",
+    "position": "absolute",
+    "color": "rgb(36, 26, 74)"
+  },
+  "Ananya Rao": {
+    "width": "103.766px",
+    "height": "40.5px",
+    "background-color": "rgb(245, 154, 193)",
+    "border-color": "rgb(36, 26, 74)",
+    "border-radius": "8px",
+    "position": "absolute",
+    "color": "rgb(36, 26, 74)"
+  },
+  "Live class": {
+    "width": "103.766px",
+    "height": "55px",
+    "background-color": "rgba(255, 255, 255, 0.08)",
+    "border-color": "rgba(255, 255, 255, 0.35)",
+    "border-radius": "8px",
+    "position": "absolute"
+  },
+  "Rahul Mehta": {
+    "width": "103.766px",
+    "height": "34px",
+    "background-color": "rgb(127, 179, 255)",
+    "border-color": "rgb(36, 26, 74)",
+    "border-radius": "8px",
+    "position": "absolute",
+    "color": "rgb(36, 26, 74)"
+  },
+  "Lakshmi Iyer": {
+    "width": "103.778px",
+    "height": "40.5px",
+    "background-color": "rgb(111, 220, 176)",
+    "border-color": "rgb(36, 26, 74)",
+    "border-radius": "8px",
+    "position": "absolute",
+    "color": "rgb(36, 26, 74)"
+  },
+  "Arvind Shetty": {
+    "width": "103.778px",
+    "height": "55px",
+    "background-color": "rgb(242, 201, 76)",
+    "border-color": "rgb(36, 26, 74)",
+    "border-radius": "8px",
+    "position": "absolute",
+    "color": "rgb(36, 26, 74)"
+  },
+  "Pooja N": {
+    "width": "103.778px",
+    "height": "40.5px",
+    "background-color": "rgb(245, 154, 193)",
+    "border-color": "rgb(36, 26, 74)",
+    "border-radius": "8px",
+    "position": "absolute",
+    "color": "rgb(36, 26, 74)"
+  }
+}

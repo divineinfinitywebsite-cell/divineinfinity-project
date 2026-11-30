@@ -150,3 +150,47 @@ model ContactEnquiry {
   status    String   @default("new") // new | contacted | resolved
   createdAt DateTime @default(now())
 }
+
+model BlogPost {
+  id          String   @id @default(uuid())
+  slug        String   @unique
+  title       String
+  excerpt     String
+  category    String   @default("Numerology")
+  status      String   @default("Published") // Published | Draft | Scheduled
+  author      String   @default("Teejaswinni")
+  date        String
+  scheduledAt String?
+  readTime    String   @default("5 Mins to Read")
+  image       String   @default("/images/blogs/blogs-cards-images/blog-image-1.webp")
+  innerImage  String?  @default("/images/blogs/blogs-inner-page/blog-slug-image.webp")
+  views       Int      @default(0)
+  featured    Boolean  @default(false)
+  content     String[]
+  tags        String[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model Horoscope {
+  id             String   @id @default(uuid())
+  forecastKey    String   @unique // e.g. "leo_daily_2026-10-30", "aries_weekly_2026_W48"
+  signId         String   // "aries", "taurus", etc.
+  period         String   // "daily", "weekly", "monthly", "yearly"
+  targetDate     String   // e.g. "2026-10-30"
+  status         String   @default("Missing") // "Live" | "Scheduled" | "Draft" | "Missing"
+  overview       String   @default("")
+  career         String   @default("")
+  love           String   @default("")
+  finance        String   @default("")
+  luckyNumber    String   @default("")
+  luckyColor     String   @default("")
+  luckyDirection String   @default("")
+  luckyTime      String   @default("")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([signId, period])
+  @@index([period, targetDate])
+}
+

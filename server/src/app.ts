@@ -15,6 +15,9 @@ import { certificatesRoutes } from './modules/certificates/certificates.routes';
 import { paymentsRoutes } from './modules/payments/payments.routes';
 import { notificationsRoutes } from './modules/notifications/notifications.routes';
 import { cmsRoutes } from './modules/cms/cms.routes';
+import { horoscopesRoutes } from './modules/horoscopes/horoscopes.routes';
+import { liveClassesRoutes } from './modules/live-classes/liveClasses.routes';
+import { whatsappRoutes } from './modules/whatsapp/whatsapp.routes';
 
 export function createApp() {
   const app = express();
@@ -34,8 +37,9 @@ export function createApp() {
     })
   );
 
-  app.use(express.json());
-  app.use(rateLimiter(200, 60000));
+  app.use(express.json({ limit: '50mb' }));
+  app.use(express.urlencoded({ limit: '50mb', extended: true }));
+  app.use(rateLimiter(500, 60000));
 
   // Health check
   app.get('/health', (_req, res) => {
@@ -54,6 +58,9 @@ export function createApp() {
   app.use('/api/v1/payments', paymentsRoutes);
   app.use('/api/v1/notifications', notificationsRoutes);
   app.use('/api/v1/cms', cmsRoutes);
+  app.use('/api/v1/horoscopes', horoscopesRoutes);
+  app.use('/api/v1/live-classes', liveClassesRoutes);
+  app.use('/api/v1/whatsapp', whatsappRoutes);
 
   // Global Error Handler
   app.use(errorHandler);
