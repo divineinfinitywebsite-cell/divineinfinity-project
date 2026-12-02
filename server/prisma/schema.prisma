@@ -15,16 +15,29 @@ enum Role {
 }
 
 model User {
-  id           String       @id @default(uuid())
-  email        String       @unique
-  passwordHash String?
-  fullName     String
-  phoneNumber  String?
-  role         Role         @default(student)
-  avatarUrl    String?
-  isBlocked    Boolean      @default(false)
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
+  id                  String       @id @default(uuid())
+  email               String       @unique
+  passwordHash        String?
+  fullName            String
+  phoneNumber         String?      @unique
+  role                Role         @default(student)
+  avatarUrl           String?
+  dateOfBirth         String?
+  birthTime           String?
+  gender              String?
+  city                String?
+  state               String?
+  pinCode             String?
+  preferredLanguage   String?      @default("English")
+  notifyClasses       Boolean      @default(true)
+  notifyConsultations Boolean      @default(true)
+  notifyUpdates       Boolean      @default(true)
+  goals               String[]     @default([])
+  onboardingCompleted Boolean      @default(false)
+  onboardingSkipped   Boolean      @default(false)
+  isBlocked           Boolean      @default(false)
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
 
   enrollments   Enrollment[]
   orders        Order[]
@@ -192,5 +205,73 @@ model Horoscope {
 
   @@index([signId, period])
   @@index([period, targetDate])
+}
+
+model LiveClass {
+  id                  String   @id @default(uuid())
+  title               String
+  course              String
+  courseId            String?
+  date                String
+  dayOfWeek           String
+  dayNumber           String
+  month               String
+  startTime           String
+  endTime             String
+  timeDisplay         String
+  registeredCount     Int      @default(0)
+  maxCapacity         Int?     @default(50)
+  reminderText        String   @default("Reminder 1 hour before")
+  platform            String   @default("Google Meet")
+  meetingUrl          String
+  status              String   @default("upcoming") // "upcoming" | "live" | "past"
+  isNextUp            Boolean  @default(false)
+  startsIn            String?
+  attendedCount       Int?
+  recordingUrl        String?
+  recordingStatus     String?  @default("pending") // "added" | "pending"
+  recordingThumbnail  String?
+  recordingDuration   String?
+  recordingModule     String?
+  recordingNotes      String?
+  recordingUploadedAt String?
+  notes               String?
+  emailInviteSent     Boolean  @default(false)
+  reminder1Day        Boolean  @default(true)
+  reminder1Hour       Boolean  @default(true)
+  askFeedback         Boolean  @default(true)
+  addRecording        Boolean  @default(true)
+  trackAttendance     Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  rsvps     LiveClassRsvp[]
+  questions LiveClassQuestion[]
+}
+
+model LiveClassRsvp {
+  id          String    @id @default(uuid())
+  liveClassId String
+  userId      String
+  choice      String?   // "going" | "cant_make_it" | null
+  remind1Hour Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  liveClass LiveClass @relation(fields: [liveClassId], references: [id], onDelete: Cascade)
+
+  @@unique([liveClassId, userId])
+}
+
+model LiveClassQuestion {
+  id           String    @id @default(uuid())
+  liveClassId  String
+  userId       String
+  studentName  String
+  studentEmail String
+  question     String
+  createdAt    DateTime  @default(now())
+
+  liveClass LiveClass @relation(fields: [liveClassId], references: [id], onDelete: Cascade)
 }
 

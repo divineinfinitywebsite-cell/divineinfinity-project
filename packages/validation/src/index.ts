@@ -7,10 +7,16 @@ export const loginSchema = z.object({
 });
 
 export const registerSchema = z.object({
-  fullName: z.string().min(2, 'Name must be at least 2 characters'),
-  email: z.string().email('Invalid email address'),
-  password: z.string().min(6, 'Password must be at least 6 characters'),
-  phoneNumber: z.string().optional(),
+  fullName: z.string().trim().min(2, 'Name must be at least 2 characters'),
+  email: z.string().trim().email('Invalid email address'),
+  password: z.string().min(6, 'Password must be at least 6 characters').optional(),
+  phoneNumber: z.string().trim().optional(),
+  dateOfBirth: z.string().trim().optional(),
+  gender: z.string().trim().optional(),
+  city: z.string().trim().optional(),
+  state: z.string().trim().optional(),
+  pinCode: z.string().trim().optional(),
+  deviceNonce: z.string().trim().min(8).optional(),
 });
 
 export const forgotPasswordSchema = z.object({
@@ -20,6 +26,51 @@ export const forgotPasswordSchema = z.object({
 export const resetPasswordSchema = z.object({
   token: z.string().min(1, 'Reset token is required'),
   newPassword: z.string().min(6, 'Password must be at least 6 characters'),
+});
+
+export const sendMagicLinkSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address'),
+  deviceNonce: z.string().trim().min(8).optional(),
+});
+
+export const verifyMagicLinkSchema = z.object({
+  token: z.string().min(1, 'Magic link token is required'),
+  deviceNonce: z.string().trim().optional(),
+});
+
+export const verifyMagicCodeSchema = z.object({
+  email: z.string().trim().email('Valid email address is required'),
+  code: z.string().trim().regex(/^\d{6}$/, '6-digit verification code is required'),
+});
+
+export const googleAuthSchema = z
+  .object({
+    credential: z.string().min(1).optional(),
+    email: z.string().trim().email('Valid Google email is required').optional(),
+    fullName: z.string().trim().min(1).optional(),
+    avatarUrl: z.string().optional(),
+    mode: z.enum(['login', 'signup']).optional().default('login'),
+  })
+  .refine((data) => Boolean(data.credential || data.email), {
+    message: 'Google credential or verified profile email is required',
+  });
+
+export const onboardingSchema = z.object({
+  fullName: z.string().trim().min(2).optional(),
+  phoneNumber: z.string().trim().optional(),
+  avatarUrl: z.string().optional(),
+  gender: z.string().trim().optional(),
+  city: z.string().trim().optional(),
+  state: z.string().trim().optional(),
+  pinCode: z.string().trim().optional(),
+  dateOfBirth: z.string().trim().optional(),
+  birthTime: z.string().trim().optional(),
+  preferredLanguage: z.string().trim().optional(),
+  notifyClasses: z.boolean().optional(),
+  notifyConsultations: z.boolean().optional(),
+  notifyUpdates: z.boolean().optional(),
+  goals: z.array(z.string().trim()).optional(),
+  skipped: z.boolean().optional(),
 });
 
 // --- PROFILE & USER VALIDATION ---

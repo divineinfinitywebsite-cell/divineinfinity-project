@@ -80,6 +80,21 @@ export async function seedDatabase() {
   };
   db.users.set(studentUser.id, studentUser);
 
+  // 2b. Demo Student User (Meera Joshi - matches Student Dashboard persona)
+  const meeraUser: User & { passwordHash: string } = {
+    id: 'STU-1029',
+    email: 'meera.joshi@example.com',
+    fullName: 'Meera Joshi',
+    phoneNumber: '+91 98201 44520',
+    role: 'student',
+    avatarUrl: '',
+    isBlocked: false,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    passwordHash: studentPasswordHash,
+  };
+  db.users.set(meeraUser.id, meeraUser);
+
   // 3. Courses (Derived from divine-infinity curriculum)
   const course1: Course = {
     id: 'course-numerology-pro',

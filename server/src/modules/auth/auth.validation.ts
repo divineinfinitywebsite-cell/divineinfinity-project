@@ -1,1 +1,9 @@
-export { loginSchema, registerSchema } from '@divine/validation';
+export {
+  loginSchema,
+  registerSchema,
+  sendMagicLinkSchema,
+  verifyMagicLinkSchema,
+  verifyMagicCodeSchema,
+  googleAuthSchema,
+  onboardingSchema,
+} from '@divine/validation';

@@ -1,3 +1,4 @@
+import { prisma } from '../../config/prisma';
 import { db } from '../../config/db.config';
 import { EmailService } from '../../services/email.service';
 import { WhatsAppService } from '../../services/whatsapp.service';
@@ -33,7 +34,6 @@ export interface LiveClassRecord {
   recordingNotes?: string;
   recordingUploadedAt?: string;
   notes?: string;
-  // Automation settings
   emailInviteSent?: boolean;
   reminder1Day?: boolean;
   reminder1Hour?: boolean;
@@ -41,6 +41,8 @@ export interface LiveClassRecord {
   addRecording?: boolean;
   trackAttendance?: boolean;
   createdAt: string;
+  myRsvp?: 'going' | 'cant_make_it' | null;
+  myRemind1Hour?: boolean;
 }
 
 export interface LiveClassFeedbackRecord {
@@ -49,25 +51,22 @@ export interface LiveClassFeedbackRecord {
   studentPhone?: string;
   studentEmail?: string;
   studentName?: string;
-  rating: number; // 1-5
+  rating: number;
   feedbackText?: string;
   createdAt: string;
 }
 
-// In-Memory store for Live Classes and Feedback
-const liveClassesStore = new Map<string, LiveClassRecord>();
 const feedbackStore: LiveClassFeedbackRecord[] = [];
 
-// Seed initial live classes
-const INITIAL_SEED: LiveClassRecord[] = [
+const INITIAL_SEED: Omit<LiveClassRecord, 'createdAt'>[] = [
   {
     id: 'lc-1',
-    title: 'Live class: Life Path Numbers',
+    title: 'Life Path Numbers',
     course: 'Numerology Foundations',
     courseId: 'course-1',
-    date: '2026-10-29',
-    dayOfWeek: 'THU',
-    dayNumber: '29',
+    date: '2026-10-30',
+    dayOfWeek: 'FRI',
+    dayNumber: '30',
     month: 'OCT',
     startTime: '4:00 PM',
     endTime: '5:00 PM',
@@ -76,19 +75,16 @@ const INITIAL_SEED: LiveClassRecord[] = [
     maxCapacity: 50,
     reminderText: 'Reminder at 3:00 PM',
     platform: 'Google Meet',
-    meetingUrl: 'https://meet.google.com/divine-lifepath-live',
+    meetingUrl: 'https://meet.google.com/new',
     status: 'upcoming',
     isNextUp: true,
-    startsIn: 'STARTS IN 1 H 40 MIN',
-    emailInviteSent: true,
-    reminder1Day: true,
-    reminder1Hour: true,
-    createdAt: new Date().toISOString(),
+    startsIn: '1 H 40 MIN',
+    notes: 'Today’s live session on Life Path Numbers.',
   },
   {
     id: 'lc-2',
     title: 'Q&A: Reading your first chart',
-    course: 'Advanced Chart Reading',
+    course: 'Adv. Chart Reading',
     courseId: 'course-2',
     date: '2026-10-31',
     dayOfWeek: 'SAT',
@@ -98,15 +94,12 @@ const INITIAL_SEED: LiveClassRecord[] = [
     endTime: '12:00 PM',
     timeDisplay: '11:00 AM – 12:00 PM',
     registeredCount: 24,
-    maxCapacity: 50,
+    maxCapacity: 40,
     reminderText: 'Reminder 1 hour before',
     platform: 'Google Meet',
-    meetingUrl: 'https://meet.google.com/divine-chart-qa',
+    meetingUrl: 'https://meet.google.com/new',
     status: 'upcoming',
-    emailInviteSent: true,
-    reminder1Day: true,
-    reminder1Hour: true,
-    createdAt: new Date().toISOString(),
+    notes: 'Bring your own chart. We’ll read a few together and answer your questions.',
   },
   {
     id: 'lc-3',
@@ -124,17 +117,14 @@ const INITIAL_SEED: LiveClassRecord[] = [
     maxCapacity: 50,
     reminderText: 'Reminder 1 hour before',
     platform: 'Google Meet',
-    meetingUrl: 'https://meet.google.com/divine-name-numbers',
+    meetingUrl: 'https://meet.google.com/new',
     status: 'upcoming',
-    emailInviteSent: true,
-    reminder1Day: true,
-    reminder1Hour: true,
-    createdAt: new Date().toISOString(),
+    notes: 'Practise name calculations and corrections on real examples.',
   },
   {
     id: 'lc-4',
     title: 'Remedies clinic',
-    course: 'Advanced Chart Reading',
+    course: 'Adv. Chart Reading',
     courseId: 'course-2',
     date: '2026-11-07',
     dayOfWeek: 'SAT',
@@ -144,20 +134,17 @@ const INITIAL_SEED: LiveClassRecord[] = [
     endTime: '12:30 PM',
     timeDisplay: '11:00 AM – 12:30 PM',
     registeredCount: 22,
-    maxCapacity: 40,
+    maxCapacity: 50,
     reminderText: 'Reminder 1 hour before',
     platform: 'Google Meet',
-    meetingUrl: 'https://meet.google.com/divine-remedies',
+    meetingUrl: 'https://meet.google.com/new',
     status: 'upcoming',
-    emailInviteSent: true,
-    reminder1Day: true,
-    reminder1Hour: true,
-    createdAt: new Date().toISOString(),
+    notes: 'Matching remedies to charts, with time for your case questions.',
   },
   {
     id: 'lc-5',
     title: 'Monthly open Q&A',
-    course: 'Open to all students',
+    course: 'Open to all',
     date: '2026-11-12',
     dayOfWeek: 'THU',
     dayNumber: '12',
@@ -167,24 +154,215 @@ const INITIAL_SEED: LiveClassRecord[] = [
     timeDisplay: '6:00 – 7:00 PM',
     registeredCount: 112,
     maxCapacity: 200,
-    reminderText: 'Reminder 1 hour before',
+    reminderText: 'Open to all students',
     platform: 'Google Meet',
-    meetingUrl: 'https://meet.google.com/divine-monthly-qa',
+    meetingUrl: 'https://meet.google.com/new',
     status: 'upcoming',
-    emailInviteSent: true,
-    reminder1Day: true,
-    reminder1Hour: true,
-    createdAt: new Date().toISOString(),
+    notes: 'Free for every student. Ask anything about numerology or astrology.',
+  },
+  {
+    id: 'lc-p1',
+    title: 'Timing with numbers',
+    course: 'Numerology Foundations',
+    courseId: 'course-1',
+    date: '2026-10-24',
+    dayOfWeek: 'SAT',
+    dayNumber: '24',
+    month: 'OCT',
+    startTime: '4:00 PM',
+    endTime: '5:00 PM',
+    timeDisplay: '4:00 – 5:00 PM',
+    registeredCount: 41,
+    attendedCount: 38,
+    reminderText: 'Recorded',
+    platform: 'Google Meet',
+    meetingUrl: 'https://meet.google.com/new',
+    status: 'past',
+    recordingStatus: 'added',
+    recordingDuration: '58 min',
+    recordingThumbnail: '/images/dashboard/course-1.jpg',
+    recordingUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    notes: 'Personal year, month, and day cycles with live birth chart timing examples.',
+  },
+  {
+    id: 'lc-p2',
+    title: 'Chart basics Q&A',
+    course: 'Adv. Chart Reading',
+    courseId: 'course-2',
+    date: '2026-10-21',
+    dayOfWeek: 'WED',
+    dayNumber: '21',
+    month: 'OCT',
+    startTime: '6:00 PM',
+    endTime: '7:00 PM',
+    timeDisplay: '6:00 – 7:00 PM',
+    registeredCount: 29,
+    attendedCount: 24,
+    reminderText: 'Recording pending',
+    platform: 'Google Meet',
+    meetingUrl: 'https://meet.google.com/new',
+    status: 'past',
+    recordingStatus: 'pending',
+    recordingDuration: 'Processing',
+    recordingThumbnail: '/images/dashboard/course-2.jpg',
+    notes: 'Recording coming soon. We’ll email you when it’s added to the course.',
+  },
+  {
+    id: 'lc-p3',
+    title: 'Compatibility live practice',
+    course: 'Numerology Foundations',
+    courseId: 'course-1',
+    date: '2026-10-17',
+    dayOfWeek: 'SAT',
+    dayNumber: '17',
+    month: 'OCT',
+    startTime: '4:00 PM',
+    endTime: '5:05 PM',
+    timeDisplay: '4:00 – 5:05 PM',
+    registeredCount: 44,
+    attendedCount: 40,
+    reminderText: 'Recorded',
+    platform: 'Google Meet',
+    meetingUrl: 'https://meet.google.com/new',
+    status: 'past',
+    recordingStatus: 'added',
+    recordingDuration: '64 min',
+    recordingThumbnail: '/images/courses/course-numerology.webp',
+    recordingUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    notes: 'Comparing birth date and Chaldean name harmonics across real student charts.',
+  },
+  {
+    id: 'lc-p4',
+    title: 'Monthly open Q&A',
+    course: 'Open to all',
+    date: '2026-10-12',
+    dayOfWeek: 'MON',
+    dayNumber: '12',
+    month: 'OCT',
+    startTime: '6:00 PM',
+    endTime: '7:00 PM',
+    timeDisplay: '6:00 – 7:00 PM',
+    registeredCount: 95,
+    attendedCount: 82,
+    reminderText: 'Recorded',
+    platform: 'Google Meet',
+    meetingUrl: 'https://meet.google.com/new',
+    status: 'past',
+    recordingStatus: 'added',
+    recordingDuration: '55 min',
+    recordingThumbnail: '/images/dashboard/course-3.jpg',
+    recordingUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    notes: 'Open student Q&A covering career timing, partnerships, and practical remedies.',
   },
 ];
 
-INITIAL_SEED.forEach((c) => liveClassesStore.set(c.id, c));
+function mapPrismaToRecord(row: any): LiveClassRecord {
+  return {
+    id: row.id,
+    title: row.title,
+    course: row.course,
+    courseId: row.courseId ?? undefined,
+    date: row.date,
+    dayOfWeek: row.dayOfWeek,
+    dayNumber: row.dayNumber,
+    month: row.month,
+    startTime: row.startTime,
+    endTime: row.endTime,
+    timeDisplay: row.timeDisplay,
+    registeredCount: row.registeredCount,
+    maxCapacity: row.maxCapacity ?? undefined,
+    reminderText: row.reminderText,
+    platform: (row.platform as LiveClassRecord['platform']) || 'Google Meet',
+    meetingUrl: row.meetingUrl,
+    status: (row.status as LiveClassRecord['status']) || 'upcoming',
+    isNextUp: Boolean(row.isNextUp),
+    startsIn: row.startsIn ?? undefined,
+    attendedCount: row.attendedCount ?? undefined,
+    recordingUrl: row.recordingUrl ?? undefined,
+    recordingStatus: (row.recordingStatus as 'added' | 'pending') ?? undefined,
+    recordingThumbnail: row.recordingThumbnail ?? undefined,
+    recordingDuration: row.recordingDuration ?? undefined,
+    recordingModule: row.recordingModule ?? undefined,
+    recordingNotes: row.recordingNotes ?? undefined,
+    recordingUploadedAt: row.recordingUploadedAt ?? undefined,
+    notes: row.notes ?? undefined,
+    emailInviteSent: row.emailInviteSent,
+    reminder1Day: row.reminder1Day,
+    reminder1Hour: row.reminder1Hour,
+    askFeedback: row.askFeedback,
+    addRecording: row.addRecording,
+    trackAttendance: row.trackAttendance,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
 
 export class LiveClassesService {
-  /**
-   * Retrieves student contacts for a specific course or all active students
-   */
-  private static getStudentsForCourse(courseName: string): { email: string; name: string; phone?: string }[] {
+  private static seedPromise: Promise<void> | null = null;
+
+  private static async ensureSeeded(): Promise<void> {
+    if (this.seedPromise) return this.seedPromise;
+    this.seedPromise = (async () => {
+      try {
+        const count = await prisma.liveClass.count();
+        if (count === 0) {
+          for (const item of INITIAL_SEED) {
+            await prisma.liveClass.create({
+              data: {
+                id: item.id,
+                title: item.title,
+                course: item.course,
+                courseId: item.courseId || null,
+                date: item.date,
+                dayOfWeek: item.dayOfWeek,
+                dayNumber: item.dayNumber,
+                month: item.month,
+                startTime: item.startTime,
+                endTime: item.endTime,
+                timeDisplay: item.timeDisplay,
+                registeredCount: item.registeredCount,
+                maxCapacity: item.maxCapacity ?? 50,
+                reminderText: item.reminderText,
+                platform: item.platform,
+                meetingUrl: item.meetingUrl,
+                status: item.status,
+                isNextUp: Boolean(item.isNextUp),
+                startsIn: item.startsIn || null,
+                attendedCount: item.attendedCount ?? null,
+                recordingUrl: item.recordingUrl || null,
+                recordingStatus: item.recordingStatus || 'pending',
+                recordingThumbnail: item.recordingThumbnail || null,
+                recordingDuration: item.recordingDuration || null,
+                notes: item.notes || null,
+              },
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('[LiveClassesService] Seed check skipped:', (err as Error).message);
+      }
+    })();
+    return this.seedPromise;
+  }
+
+  private static async getStudentsForCourse(): Promise<
+    { email: string; name: string; phone?: string }[]
+  > {
+    try {
+      const dbStudents = await prisma.user.findMany({
+        where: { role: 'student', isBlocked: false },
+        select: { email: true, fullName: true, phoneNumber: true },
+      });
+      if (dbStudents.length > 0) {
+        return dbStudents.map((u) => ({
+          email: u.email,
+          name: u.fullName || 'Student',
+          phone: u.phoneNumber || undefined,
+        }));
+      }
+    } catch {
+      // Fallback to in-memory
+    }
+
     const students: { email: string; name: string; phone?: string }[] = [];
     for (const user of db.users.values()) {
       if (user.role === 'student' && user.email) {
@@ -195,124 +373,213 @@ export class LiveClassesService {
         });
       }
     }
-    // If no DB users found, provide realistic placeholder fallback contacts
-    if (students.length === 0) {
-      return [
-        { email: 'student1@diviineinfinity.com', name: 'Rahul Sharma', phone: '919876543210' },
-        { email: 'student2@diviineinfinity.com', name: 'Priya Patel', phone: '919876543211' },
-        { email: 'student3@diviineinfinity.com', name: 'Ananya Verma', phone: '919876543212' },
-      ];
-    }
     return students;
   }
 
-  /**
-   * List all live classes
-   */
-  static listClasses(): LiveClassRecord[] {
-    return Array.from(liveClassesStore.values()).sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-    );
+  static async listClasses(): Promise<LiveClassRecord[]> {
+    await this.ensureSeeded();
+    const rows = await prisma.liveClass.findMany({
+      orderBy: [{ date: 'asc' }, { createdAt: 'desc' }],
+    });
+    return rows.map(mapPrismaToRecord);
   }
 
-  /**
-   * Get class by ID
-   */
-  static getClassById(id: string): LiveClassRecord | undefined {
-    return liveClassesStore.get(id);
+  static async listClassesForStudent(userId: string): Promise<LiveClassRecord[]> {
+    await this.ensureSeeded();
+    const [rows, rsvps] = await Promise.all([
+      prisma.liveClass.findMany({
+        orderBy: [{ date: 'asc' }, { createdAt: 'desc' }],
+      }),
+      prisma.liveClassRsvp.findMany({
+        where: { userId },
+      }),
+    ]);
+
+    const rsvpMap = new Map(rsvps.map((r) => [r.liveClassId, r]));
+    return rows.map((row) => {
+      const mapped = mapPrismaToRecord(row);
+      const rsvp = rsvpMap.get(row.id);
+      return {
+        ...mapped,
+        myRsvp: (rsvp?.choice as 'going' | 'cant_make_it' | null) ?? null,
+        myRemind1Hour: rsvp ? rsvp.remind1Hour : true,
+      };
+    });
   }
 
-  /**
-   * Schedule a new live class
-   */
-  static async scheduleClass(payload: Partial<LiveClassRecord> & { emailInviteNow?: boolean }): Promise<{
+  static async scheduleClass(
+    payload: Partial<LiveClassRecord> & { emailInviteNow?: boolean }
+  ): Promise<{
     liveClass: LiveClassRecord;
     emailResult?: any;
-    whatsappResult?: any;
   }> {
+    await this.ensureSeeded();
     const id = payload.id || `lc-${Date.now()}`;
-    const newClass: LiveClassRecord = {
-      id,
-      title: payload.title || 'Live Numerology Session',
-      course: payload.course || 'Numerology Foundations',
-      courseId: payload.courseId,
-      date: payload.date || '2026-11-14',
-      dayOfWeek: payload.dayOfWeek || 'SAT',
-      dayNumber: payload.dayNumber || '14',
-      month: payload.month || 'NOV',
-      startTime: payload.startTime || '11:00 AM',
-      endTime: payload.endTime || '12:00 PM',
-      timeDisplay: payload.timeDisplay || `${payload.startTime || '11:00 AM'} – ${payload.endTime || '12:00 PM'}`,
-      registeredCount: payload.registeredCount || 238,
-      maxCapacity: payload.maxCapacity || 300,
-      reminderText: payload.reminderText || 'Reminder 1 hour before',
-      platform: payload.platform || 'Google Meet',
-      meetingUrl: payload.meetingUrl || 'https://meet.google.com/divine-live-class',
-      status: 'upcoming',
-      notes: payload.notes,
-      emailInviteSent: Boolean(payload.emailInviteNow),
-      reminder1Day: payload.reminder1Day ?? true,
-      reminder1Hour: payload.reminder1Hour ?? true,
-      askFeedback: payload.askFeedback ?? false,
-      addRecording: payload.addRecording ?? true,
-      trackAttendance: payload.trackAttendance ?? true,
-      createdAt: new Date().toISOString(),
-    };
+    const startTime = payload.startTime || '11:00 AM';
+    const endTime = payload.endTime || '12:00 PM';
+    const timeDisplay = payload.timeDisplay || `${startTime} – ${endTime}`;
 
-    liveClassesStore.set(id, newClass);
-
-    let emailResult = null;
-    // If "Email invite now" was checked, trigger Resend emails immediately!
-    if (payload.emailInviteNow) {
-      const students = this.getStudentsForCourse(newClass.course);
-      const recipientEmails = students.map((s) => s.email);
-
-      emailResult = await EmailService.sendLiveClassInvite({
-        to: recipientEmails.length > 0 ? recipientEmails : ['students@diviineinfinity.com'],
-        studentName: 'Students of ' + newClass.course,
-        classTitle: newClass.title,
-        courseName: newClass.course,
-        description: newClass.notes,
-        date: `${newClass.dayOfWeek} ${newClass.dayNumber} ${newClass.month}`,
-        timeDisplay: newClass.timeDisplay,
-        meetingUrl: newClass.meetingUrl,
-      });
-    }
-
-    return { liveClass: newClass, emailResult };
-  }
-
-  /**
-   * Manually trigger reminders for a class (e.g. from the "Send reminder" button)
-   */
-  static async sendManualReminder(classId: string): Promise<{
-    success: boolean;
-    classTitle: string;
-    recipientsCount: number;
-    emailResult: any;
-    whatsappResult: any;
-  }> {
-    const liveClass = liveClassesStore.get(classId);
-    if (!liveClass) {
-      throw new Error(`Live class with ID "${classId}" not found`);
-    }
-
-    const students = this.getStudentsForCourse(liveClass.course);
-    const dateFormatted = `${liveClass.dayOfWeek} ${liveClass.dayNumber} ${liveClass.month}`;
-
-    // 1. Send Email Reminder via Resend
-    const recipientEmails = students.map((s) => s.email);
-    const emailResult = await EmailService.sendLiveClassReminder({
-      to: recipientEmails,
-      studentName: 'Student',
-      classTitle: liveClass.title,
-      date: dateFormatted,
-      timeDisplay: liveClass.timeDisplay,
-      meetingUrl: liveClass.meetingUrl,
-      reminderType: '1hour',
+    const created = await prisma.liveClass.create({
+      data: {
+        id,
+        title: payload.title || 'Live Numerology Session',
+        course: payload.course || 'Numerology Foundations',
+        courseId: payload.courseId || null,
+        date: payload.date || '2026-11-14',
+        dayOfWeek: payload.dayOfWeek || 'SAT',
+        dayNumber: payload.dayNumber || '14',
+        month: payload.month || 'NOV',
+        startTime,
+        endTime,
+        timeDisplay,
+        registeredCount: payload.registeredCount ?? 0,
+        maxCapacity: payload.maxCapacity ?? 100,
+        reminderText: payload.reminderText || 'Reminder 1 hour before',
+        platform: payload.platform || 'Google Meet',
+        meetingUrl: payload.meetingUrl || 'https://meet.google.com/new',
+        status: payload.status || 'upcoming',
+        isNextUp: Boolean(payload.isNextUp),
+        startsIn: payload.startsIn || null,
+        notes: payload.notes || null,
+        emailInviteSent: Boolean(payload.emailInviteNow),
+        reminder1Day: payload.reminder1Day ?? true,
+        reminder1Hour: payload.reminder1Hour ?? true,
+        askFeedback: payload.askFeedback ?? true,
+        addRecording: payload.addRecording ?? true,
+        trackAttendance: payload.trackAttendance ?? true,
+      },
     });
 
-    // 2. Send WhatsApp Reminder (live if number configured, or prepared/mock)
+    const liveClass = mapPrismaToRecord(created);
+    let emailResult = null;
+    if (payload.emailInviteNow) {
+      const students = await this.getStudentsForCourse();
+      const recipientEmails = students.map((s) => s.email);
+      if (recipientEmails.length > 0) {
+        emailResult = await EmailService.sendLiveClassInvite({
+          to: recipientEmails,
+          studentName: 'Students of ' + liveClass.course,
+          classTitle: liveClass.title,
+          courseName: liveClass.course,
+          description: liveClass.notes,
+          date: `${liveClass.dayOfWeek} ${liveClass.dayNumber} ${liveClass.month}`,
+          timeDisplay: liveClass.timeDisplay,
+          meetingUrl: liveClass.meetingUrl,
+        });
+      }
+    }
+
+    return { liveClass, emailResult };
+  }
+
+  static async updateStatus(
+    classId: string,
+    status: 'upcoming' | 'live' | 'past'
+  ): Promise<LiveClassRecord> {
+    const updated = await prisma.liveClass.update({
+      where: { id: classId },
+      data: {
+        status,
+        ...(status === 'live' ? { isNextUp: true } : {}),
+      },
+    });
+    return mapPrismaToRecord(updated);
+  }
+
+  static async saveStudentRsvp(
+    classId: string,
+    userId: string,
+    payload: { choice?: 'going' | 'cant_make_it' | null; remind1Hour?: boolean }
+  ): Promise<{ liveClass: LiveClassRecord; myRsvp: 'going' | 'cant_make_it' | null; myRemind1Hour: boolean }> {
+    const existingClass = await prisma.liveClass.findUnique({ where: { id: classId } });
+    if (!existingClass) {
+      throw new Error('Live class not found');
+    }
+
+    const prevRsvp = await prisma.liveClassRsvp.findUnique({
+      where: { liveClassId_userId: { liveClassId: classId, userId } },
+    });
+
+    const nextChoice = payload.choice !== undefined ? payload.choice : prevRsvp?.choice ?? null;
+    const nextRemind =
+      payload.remind1Hour !== undefined ? payload.remind1Hour : prevRsvp?.remind1Hour ?? true;
+
+    await prisma.liveClassRsvp.upsert({
+      where: { liveClassId_userId: { liveClassId: classId, userId } },
+      update: { choice: nextChoice, remind1Hour: nextRemind },
+      create: { liveClassId: classId, userId, choice: nextChoice, remind1Hour: nextRemind },
+    });
+
+    let delta = 0;
+    if (prevRsvp?.choice !== nextChoice) {
+      if (nextChoice === 'going') delta += 1;
+      if (prevRsvp?.choice === 'going') delta -= 1;
+    }
+
+    const updatedClass =
+      delta !== 0
+        ? await prisma.liveClass.update({
+            where: { id: classId },
+            data: {
+              registeredCount: Math.max(0, existingClass.registeredCount + delta),
+            },
+          })
+        : existingClass;
+
+    return {
+      liveClass: mapPrismaToRecord(updatedClass),
+      myRsvp: (nextChoice as 'going' | 'cant_make_it' | null) ?? null,
+      myRemind1Hour: nextRemind,
+    };
+  }
+
+  static async submitStudentQuestion(
+    classId: string,
+    userId: string,
+    questionText: string
+  ) {
+    if (!questionText.trim()) {
+      throw new Error('Question text is required');
+    }
+    const student = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { fullName: true, email: true },
+    });
+
+    return prisma.liveClassQuestion.create({
+      data: {
+        liveClassId: classId,
+        userId,
+        studentName: student?.fullName || 'Student',
+        studentEmail: student?.email || '',
+        question: questionText.trim(),
+      },
+    });
+  }
+
+  static async sendManualReminder(classId: string) {
+    const row = await prisma.liveClass.findUnique({ where: { id: classId } });
+    if (!row) {
+      throw new Error(`Live class with ID "${classId}" not found`);
+    }
+    const liveClass = mapPrismaToRecord(row);
+    const students = await this.getStudentsForCourse();
+    const dateFormatted = `${liveClass.dayOfWeek} ${liveClass.dayNumber} ${liveClass.month}`;
+
+    const recipientEmails = students.map((s) => s.email);
+    const emailResult =
+      recipientEmails.length > 0
+        ? await EmailService.sendLiveClassReminder({
+            to: recipientEmails,
+            studentName: 'Student',
+            classTitle: liveClass.title,
+            date: dateFormatted,
+            timeDisplay: liveClass.timeDisplay,
+            meetingUrl: liveClass.meetingUrl,
+            reminderType: '1hour',
+          })
+        : { success: true, simulated: true };
+
     let whatsappResult = null;
     const targetStudent = students[0];
     if (targetStudent) {
@@ -327,9 +594,14 @@ export class LiveClassesService {
       });
     }
 
-    // Update reminder status
-    liveClass.reminderText = `Reminder sent at ${new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })}`;
-    liveClassesStore.set(classId, liveClass);
+    const reminderText = `Reminder sent at ${new Date().toLocaleTimeString('en-IN', {
+      hour: '2-digit',
+      minute: '2-digit',
+    })}`;
+    await prisma.liveClass.update({
+      where: { id: classId },
+      data: { reminderText },
+    });
 
     return {
       success: true,
@@ -340,9 +612,6 @@ export class LiveClassesService {
     };
   }
 
-  /**
-   * Submits student 1-tap feedback
-   */
   static recordFeedback(payload: {
     classId: string;
     studentPhone?: string;
@@ -362,13 +631,9 @@ export class LiveClassesService {
       createdAt: new Date().toISOString(),
     };
     feedbackStore.push(feedback);
-    console.log(`[LiveClass Feedback] Stored rating ${payload.rating} for class ${payload.classId}`);
     return feedback;
   }
 
-  /**
-   * Upload / Attach Recording & Thumbnail to a past live class
-   */
   static async uploadRecording(
     classId: string,
     payload: {
@@ -376,48 +641,44 @@ export class LiveClassesService {
       recordingThumbnail?: string;
       recordingDuration?: string;
       recordingModule?: string;
-      recordingFileName?: string;
-      recordingFileSize?: string;
       recordingNotes?: string;
       notifyStudents?: boolean;
     }
-  ): Promise<{
-    liveClass: LiveClassRecord;
-    notifiedCount: number;
-  }> {
-    const liveClass = liveClassesStore.get(classId);
-    if (!liveClass) {
+  ): Promise<{ liveClass: LiveClassRecord; notifiedCount: number }> {
+    const existing = await prisma.liveClass.findUnique({ where: { id: classId } });
+    if (!existing) {
       throw new Error(`Live class with ID "${classId}" not found`);
     }
 
-    liveClass.recordingUrl = payload.recordingUrl || liveClass.recordingUrl;
-    liveClass.recordingThumbnail = payload.recordingThumbnail || liveClass.recordingThumbnail;
-    liveClass.recordingDuration = payload.recordingDuration || liveClass.recordingDuration || '60 min';
-    liveClass.recordingModule = payload.recordingModule || liveClass.recordingModule || 'Live Session Recordings';
-    liveClass.recordingFileName = payload.recordingFileName || liveClass.recordingFileName;
-    liveClass.recordingFileSize = payload.recordingFileSize || liveClass.recordingFileSize;
-    liveClass.recordingNotes = payload.recordingNotes || liveClass.recordingNotes;
-    liveClass.recordingStatus = 'added';
-    liveClass.recordingUploadedAt = new Date().toISOString();
-
-    liveClassesStore.set(classId, liveClass);
+    const updated = await prisma.liveClass.update({
+      where: { id: classId },
+      data: {
+        status: 'past',
+        recordingUrl: payload.recordingUrl || existing.recordingUrl,
+        recordingThumbnail: payload.recordingThumbnail || existing.recordingThumbnail,
+        recordingDuration: payload.recordingDuration || existing.recordingDuration || '60 min',
+        recordingModule: payload.recordingModule || existing.recordingModule || 'Live Session Recordings',
+        recordingNotes: payload.recordingNotes || existing.recordingNotes,
+        recordingStatus: 'added',
+        recordingUploadedAt: new Date().toISOString(),
+      },
+    });
 
     let notifiedCount = 0;
     if (payload.notifyStudents) {
-      const students = this.getStudentsForCourse(liveClass.course);
+      const students = await this.getStudentsForCourse();
       notifiedCount = students.length;
-      console.log(
-        `[Recording Notification] Sent WhatsApp & Email notification to ${notifiedCount} students for "${liveClass.title}"`
-      );
     }
 
-    return { liveClass, notifiedCount };
+    return { liveClass: mapPrismaToRecord(updated), notifiedCount };
   }
 
-  /**
-   * Delete / Cancel a class
-   */
-  static deleteClass(id: string): boolean {
-    return liveClassesStore.delete(id);
+  static async deleteClass(id: string): Promise<boolean> {
+    try {
+      await prisma.liveClass.delete({ where: { id } });
+      return true;
+    } catch {
+      return false;
+    }
   }
 }

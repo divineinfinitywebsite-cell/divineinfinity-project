@@ -3,6 +3,7 @@
 import * as React from "react";
 import { cn } from "@/lib";
 import type { BlogCategoryItem, BlogPostItem } from "@/data/blogs";
+import { fetchPublishedBlogs } from "@/lib/blogs-api";
 import { CategoryFilterPills } from "./CategoryFilterPills";
 import { BlogCard } from "./BlogCard";
 
@@ -21,12 +22,39 @@ export interface BlogGridWithFilterProps {
  */
 export function BlogGridWithFilter({
   categories,
-  posts,
+  posts: initialPosts,
   categoriesHeading = "Find by Categories",
   className,
 }: BlogGridWithFilterProps) {
   const [selectedCategoryId, setSelectedCategoryId] =
     React.useState<string>("all");
+  const [posts, setPosts] = React.useState<BlogPostItem[]>(initialPosts);
+
+  React.useEffect(() => {
+    let active = true;
+    fetchPublishedBlogs().then((fetched) => {
+      if (active) {
+        setPosts(fetched);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const computedCategories = React.useMemo(() => {
+    return categories.map((cat) => {
+      if (cat.id === "all") {
+        return { ...cat, count: posts.length };
+      }
+      const count = posts.filter(
+        (post) =>
+          post.categoryId.toLowerCase() === cat.id.toLowerCase() ||
+          post.category.toLowerCase() === cat.name.toLowerCase()
+      ).length;
+      return { ...cat, count };
+    });
+  }, [categories, posts]);
 
   const filteredPosts = React.useMemo(() => {
     if (selectedCategoryId === "all") {
@@ -57,7 +85,7 @@ export function BlogGridWithFilter({
 
         {/* Category Filter Pills (Occupies full screen to the right on mobile/tablet) */}
         <CategoryFilterPills
-          categories={categories}
+          categories={computedCategories}
           selectedId={selectedCategoryId}
           onSelect={setSelectedCategoryId}
         />

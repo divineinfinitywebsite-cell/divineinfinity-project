@@ -28,48 +28,10 @@ export class CmsService {
   private static seedingPromise: Promise<void> | null = null;
 
   /**
-   * Automatically ensure initial blog articles exist in PostgreSQL
+   * Hardcoded blog seeding disabled: blogs are managed from the Admin Panel.
    */
   public static async ensureBlogsSeeded(): Promise<void> {
-    if (this.seedingPromise) {
-      return this.seedingPromise;
-    }
-
-    this.seedingPromise = (async () => {
-      try {
-        const count = await prisma.blogPost.count();
-        if (count === 0) {
-          console.log('[CMS] Seeding initial blog articles to PostgreSQL...');
-          for (const post of INITIAL_BLOGS_DATA) {
-            await prisma.blogPost.create({
-              data: {
-                id: post.id,
-                slug: post.slug,
-                title: post.title,
-                excerpt: post.excerpt,
-                category: post.category,
-                status: post.status,
-                author: post.author,
-                date: post.date,
-                scheduledAt: post.scheduledAt || null,
-                readTime: post.readTime,
-                image: post.image,
-                innerImage: post.innerImage || '/images/blogs/blogs-inner-page/blog-slug-image.webp',
-                views: post.views,
-                featured: post.featured,
-                content: post.content,
-                tags: post.tags,
-              },
-            });
-          }
-          console.log('[CMS] Successfully seeded initial blog articles to DB.');
-        }
-      } catch (err: any) {
-        console.error('[CMS] Failed to seed blogs to DB:', err.message);
-      }
-    })();
-
-    return this.seedingPromise;
+    return;
   }
 
   /**

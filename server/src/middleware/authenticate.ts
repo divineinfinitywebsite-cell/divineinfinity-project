@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { ENV } from '../config/env.config';
 import type { JwtPayload, Role } from '@divine/types';
 import { db } from '../config/db.config';
+import { AuthModel } from '../modules/auth/auth.model';
 
 declare global {
   namespace Express {
@@ -16,7 +17,7 @@ declare global {
   }
 }
 
-export function authenticate(req: Request, res: Response, next: NextFunction): void {
+export async function authenticate(req: Request, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     res.status(401).json({
@@ -42,7 +43,7 @@ export function authenticate(req: Request, res: Response, next: NextFunction): v
 
   try {
     const decoded = jwt.verify(token as string, ENV.JWT_SECRET) as JwtPayload;
-    let user = db.users.get(decoded.sub);
+    let user = await AuthModel.findById(decoded.sub);
     if (!user && (decoded.role === 'admin' || decoded.sub === 'user-admin-1' || decoded.sub === 'admin_demo_01')) {
       user = db.users.get('user-admin-1') || {
         id: decoded.sub,

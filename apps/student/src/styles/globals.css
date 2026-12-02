@@ -2,14 +2,34 @@
 
 :root {
   --color-primary: #1d1b4d;
-  --color-primary-dark: #0e081e;
+  --color-primary-dark: #120a26;
   --color-accent: #ffd8a2;
   --color-accent-dark: #c99e64;
   --color-purple: #512b58;
+  --font-lato: 'Lato', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-satoshi: 'Satoshi', 'Lato', system-ui, -apple-system, sans-serif;
+  --font-gilda: 'Gilda Display', Georgia, serif;
+  --font-mirza: 'Mirza', Georgia, serif;
 }
 
 body {
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-  background-color: #0e081e;
+  font-family: var(--font-lato);
+  background-color: #120a26;
   color: #fff0db;
+}
+
+.font-lato {
+  font-family: var(--font-lato);
+}
+
+.font-satoshi {
+  font-family: var(--font-satoshi);
+}
+
+.font-gilda {
+  font-family: var(--font-gilda);
+}
+
+.font-mirza {
+  font-family: var(--font-mirza);
 }

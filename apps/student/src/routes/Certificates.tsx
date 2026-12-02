@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Sidebar } from '../components/Sidebar';
 import { Header } from '../components/Header';
+import { StudentFooter } from '../components/StudentFooter';
 import { CertificateService } from '../services/certificate.service';
 import { Award, ExternalLink, Download } from 'lucide-react';
 import type { Certificate } from '@divine/types';
@@ -17,9 +18,10 @@ export const Certificates: React.FC = () => {
   }, []);
 
   return (
-    <div className="min-h-screen flex bg-[#0e081e]">
-      <Sidebar />
-      <div className="flex-1 flex flex-col min-w-0">
+    <div className="min-h-screen flex flex-col bg-[#0e081e]">
+      <div className="flex-1 flex min-w-0">
+        <Sidebar />
+        <div className="flex-1 flex flex-col min-w-0">
         <Header title="Earned Certificates" />
 
         <main className="flex-1 p-8 space-y-6 max-w-6xl w-full">
@@ -90,7 +92,9 @@ export const Certificates: React.FC = () => {
             </div>
           )}
         </main>
+        </div>
       </div>
+      <StudentFooter />
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { AdminSidebar } from '../components/AdminSidebar';
 import { AdminHeader } from '../components/AdminHeader';
@@ -47,6 +48,29 @@ export const Blogs: React.FC = () => {
   const [editingBlog, setEditingBlog] = useState<BlogPost | null>(null);
   const [deleteConfirmBlog, setDeleteConfirmBlog] = useState<BlogPost | null>(null);
   const [actionMenuBlogId, setActionMenuBlogId] = useState<string | null>(null);
+  const [actionMenuPos, setActionMenuPos] = useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!actionMenuBlogId) return;
+    const closeMenu = () => {
+      setActionMenuBlogId(null);
+      setActionMenuPos(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeMenu();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', closeMenu, true);
+    window.addEventListener('resize', closeMenu);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', closeMenu, true);
+      window.removeEventListener('resize', closeMenu);
+    };
+  }, [actionMenuBlogId]);
 
   // Toast Notification State
   const [toast, setToast] = useState<{ message: string; type?: 'success' | 'warning' } | null>(null);
@@ -65,7 +89,7 @@ export const Blogs: React.FC = () => {
   useEffect(() => {
     let mounted = true;
     BlogApiService.getAllBlogs().then((data) => {
-      if (mounted && data && data.length > 0) {
+      if (mounted && Array.isArray(data)) {
         setBlogs(data);
       }
     });
@@ -882,59 +906,39 @@ export const Blogs: React.FC = () => {
                             {/* More Actions Dropdown Toggle */}
                             <button
                               type="button"
-                              onClick={() =>
-                                setActionMenuBlogId(
-                                  actionMenuBlogId === post.id ? null : post.id
-                                )
-                              }
-                              className="p-1.5 rounded-lg text-[#b9addb] hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (actionMenuBlogId === post.id) {
+                                  setActionMenuBlogId(null);
+                                  setActionMenuPos(null);
+                                  return;
+                                }
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const menuWidth = 192;
+                                const menuHeight = 148;
+                                const openUp =
+                                  window.innerHeight - rect.bottom < menuHeight + 12;
+                                setActionMenuBlogId(post.id);
+                                setActionMenuPos({
+                                  top: openUp
+                                    ? Math.max(8, rect.top - menuHeight - 6)
+                                    : rect.bottom + 6,
+                                  left: Math.max(
+                                    8,
+                                    Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - 8)
+                                  ),
+                                });
+                              }}
+                              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                actionMenuBlogId === post.id
+                                  ? 'text-[#fdd9a3] bg-white/15'
+                                  : 'text-[#b9addb] hover:text-white hover:bg-white/10'
+                              }`}
                               title="More options"
                             >
                               <MoreHorizontal className="w-4 h-4" />
                             </button>
                           </div>
-
-                          {/* Dropdown Menu */}
-                          {actionMenuBlogId === post.id && (
-                            <div
-                              className="absolute right-4 mt-1 w-44 bg-[#221448] border border-[#fdd9a3]/30 rounded-xl shadow-2xl p-1 z-50 text-[12.5px] text-left animate-in fade-in zoom-in-95"
-                              onMouseLeave={() => setActionMenuBlogId(null)}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => handleToggleStatus(post)}
-                                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[#f3eefb] hover:bg-white/10 transition-colors cursor-pointer"
-                              >
-                                <Check className="w-3.5 h-3.5 text-[#3fd07a]" />
-                                <span>
-                                  {post.status === 'Published'
-                                    ? 'Switch to Draft'
-                                    : 'Publish Now'}
-                                </span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => handleDuplicate(post)}
-                                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-[#f3eefb] hover:bg-white/10 transition-colors cursor-pointer"
-                              >
-                                <Copy className="w-3.5 h-3.5 text-[#fdd9a3]" />
-                                <span>Duplicate Article</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setActionMenuBlogId(null);
-                                  setDeleteConfirmBlog(post);
-                                }}
-                                className="w-full flex items-center gap-2 px-3 py-1.5 rounded-lg text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-                                <span>Delete Article</span>
-                              </button>
-                            </div>
-                          )}
                         </td>
                       </tr>
                     ))}
@@ -1636,6 +1640,73 @@ export const Blogs: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* ================= PORTALED ROW ACTION MENU ================= */}
+      {actionMenuBlogId &&
+        actionMenuPos &&
+        (() => {
+          const menuPost = blogs.find((b) => b.id === actionMenuBlogId);
+          if (!menuPost) return null;
+          return createPortal(
+            <>
+              <div
+                className="fixed inset-0 z-[9998]"
+                onClick={() => {
+                  setActionMenuBlogId(null);
+                  setActionMenuPos(null);
+                }}
+              />
+              <div
+                style={{ top: actionMenuPos.top, left: actionMenuPos.left }}
+                className="fixed z-[9999] w-48 bg-[#221448] border border-[#fdd9a3]/35 rounded-xl shadow-[0_14px_38px_rgba(0,0,0,0.55)] p-1.5 text-[13px] text-left"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActionMenuBlogId(null);
+                    setActionMenuPos(null);
+                    handleToggleStatus(menuPost);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[#f3eefb] hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <Check className="w-4 h-4 text-[#3fd07a] shrink-0" />
+                  <span>
+                    {menuPost.status === 'Published' ? 'Switch to Draft' : 'Publish Now'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActionMenuBlogId(null);
+                    setActionMenuPos(null);
+                    handleDuplicate(menuPost);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[#f3eefb] hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <Copy className="w-4 h-4 text-[#fdd9a3] shrink-0" />
+                  <span>Duplicate Article</span>
+                </button>
+
+                <div className="my-1 border-t border-white/10" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActionMenuBlogId(null);
+                    setActionMenuPos(null);
+                    setDeleteConfirmBlog(menuPost);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>Delete Article</span>
+                </button>
+              </div>
+            </>,
+            document.body
+          );
+        })()}
 
       {/* ================= TOAST NOTIFICATION ================= */}
       {toast && (

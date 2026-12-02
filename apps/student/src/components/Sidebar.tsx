@@ -1,6 +1,6 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
-import { LayoutDashboard, BookOpen, Award, ExternalLink } from 'lucide-react';
+import { LayoutDashboard, BookOpen, Award, ExternalLink, Calendar } from 'lucide-react';
 
 export const Sidebar: React.FC = () => {
   return (
@@ -39,6 +39,20 @@ export const Sidebar: React.FC = () => {
         >
           <BookOpen className="size-4" />
           My Courses
+        </NavLink>
+
+        <NavLink
+          to="/consultations"
+          className={({ isActive }) =>
+            `flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-colors ${
+              isActive
+                ? 'bg-[#ffd8a2]/15 text-[#ffd8a2] border border-[#ffd8a2]/25'
+                : 'text-[#fff0db]/70 hover:bg-white/5 hover:text-[#fff0db]'
+            }`
+          }
+        >
+          <Calendar className="size-4" />
+          Consultations
         </NavLink>
 
         <NavLink

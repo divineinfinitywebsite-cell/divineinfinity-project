@@ -5,19 +5,29 @@ import { EnrollmentsService } from '../enrollments/enrollments.service';
 import type { Order, PaymentGateway } from '@divine/types';
 
 export class PaymentsService {
-  static createOrder(studentId: string, courseId: string, gateway: PaymentGateway = 'razorpay') {
-    const course = db.courses.get(courseId);
-    if (!course) throw new Error('Course not found');
+  static async createOrder(
+    studentId: string,
+    courseId?: string,
+    gateway: PaymentGateway = 'razorpay',
+    custom?: { amount?: number; currency?: string; title?: string }
+  ) {
+    const course = courseId ? db.courses.get(courseId) : undefined;
+    const amount = course ? course.price : custom?.amount;
+    const currency = course ? course.currency : custom?.currency || 'INR';
+
+    if (!amount || amount <= 0) {
+      throw new Error(courseId ? 'Course not found' : 'Valid payment amount is required');
+    }
 
     const orderId = `ord-${Date.now()}`;
-    const gatewayOrder = PaymentIntegration.createOrder(course.price, course.currency, orderId);
+    const gatewayOrder = await PaymentIntegration.createOrder(amount, currency, orderId);
 
     const order: Order = {
       id: orderId,
       studentId,
-      courseId,
-      amount: course.price,
-      currency: course.currency,
+      courseId: courseId || 'consultation',
+      amount,
+      currency,
       status: 'pending',
       gateway,
       gatewayOrderId: gatewayOrder.id,
@@ -53,8 +63,10 @@ export class PaymentsService {
       gatewayPaymentId,
     });
 
-    // Auto enroll student
-    EnrollmentsService.enrollStudent(order.studentId, order.courseId);
+    // Auto enroll student only when purchasing a course
+    if (order.courseId && order.courseId !== 'consultation') {
+      EnrollmentsService.enrollStudent(order.studentId, order.courseId);
+    }
 
     return updated!;
   }

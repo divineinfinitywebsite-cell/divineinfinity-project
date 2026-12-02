@@ -53,9 +53,9 @@ export class CronJobs {
     }, 300000);
   }
 
-  static checkDueLiveClassReminders() {
+  static async checkDueLiveClassReminders() {
     try {
-      const classes = LiveClassesService.listClasses();
+      const classes = await LiveClassesService.listClasses();
       const now = new Date();
       for (const c of classes) {
         if (c.status === 'upcoming' && c.date) {

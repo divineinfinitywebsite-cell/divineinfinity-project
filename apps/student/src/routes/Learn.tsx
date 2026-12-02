@@ -5,6 +5,7 @@ import { useProgress } from '../hooks/useProgress';
 import { VideoPlayer } from '../components/VideoPlayer';
 import { QuizForm } from '../components/QuizForm';
 import { ProgressBar } from '../components/ProgressBar';
+import { StudentFooter } from '../components/StudentFooter';
 import {
   ChevronLeft,
   CheckCircle,
@@ -210,6 +211,7 @@ export const Learn: React.FC = () => {
           </div>
         </aside>
       </div>
+      <StudentFooter />
     </div>
   );
 };

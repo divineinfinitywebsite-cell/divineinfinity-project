@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { AdminSidebar } from '../components/AdminSidebar';
 import { AdminHeader } from '../components/AdminHeader';
@@ -49,6 +49,31 @@ export const StudentProfile: React.FC = () => {
     totalPaid: defaultStudent.totalPaid || '₹42,497',
     accessUntil: defaultStudent.accessUntil || 'Oct 2027',
   });
+
+  // Keep student state synced when targetId param changes
+  useEffect(() => {
+    const s =
+      INITIAL_STUDENTS.find((item) => item.id === targetId) ||
+      INITIAL_STUDENTS.find((item) => item.id === 'STU-1037') ||
+      INITIAL_STUDENTS[0];
+    if (s) {
+      setStudent({
+        ...s,
+        dob: s.dob || '14 Mar 1992',
+        gender: s.gender || 'Female',
+        occupation: s.occupation || 'Interior designer',
+        language: s.language || 'English',
+        city: s.city || 'Bengaluru',
+        state: s.state || 'Karnataka',
+        pincode: s.pincode || '560038',
+        address: s.address || '42, 5th Cross, Indiranagar, Bengaluru, Karnataka 560038',
+        foundUs: s.foundUs || 'Instagram · free Life Path calculator',
+        coursesCount: s.coursesCount || 2,
+        totalPaid: s.totalPaid || '₹42,497',
+        accessUntil: s.accessUntil || 'Oct 2027',
+      });
+    }
+  }, [targetId]);
 
   const [activeTab, setActiveTab] = useState<
     'profile' | 'enrollments' | 'progress' | 'payments' | 'consultations' | 'notes'

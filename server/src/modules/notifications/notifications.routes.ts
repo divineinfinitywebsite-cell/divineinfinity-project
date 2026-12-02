@@ -6,5 +6,7 @@ const router = Router();
 
 router.get('/', authenticate, NotificationsController.list);
 router.patch('/:id/read', authenticate, NotificationsController.markRead);
+router.get('/support-config', authenticate, NotificationsController.getSupportConfig);
+router.post('/support-help', authenticate, NotificationsController.submitSupportHelp);
 
 export { router as notificationsRoutes };

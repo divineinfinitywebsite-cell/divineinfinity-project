@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { AdminSidebar } from '../components/AdminSidebar';
 import { useSidebar } from '../context/SidebarContext';
 import {
@@ -18,6 +19,14 @@ import {
   savePricesToStorage,
 } from '../data/initialConsultations';
 import {
+  loadAvailabilityFromStorage,
+  AvailabilitySettings,
+  BlockedDateRange,
+  DayAvailability,
+} from '../data/initialAvailability';
+import { loadLiveClassesFromStorage } from '../data/initialLiveClasses';
+import { LiveClass } from '../types/liveClass';
+import {
   Calendar,
   Clock,
   Check,
@@ -36,6 +45,8 @@ import {
   Mail,
   Video,
   Menu,
+  AlertTriangle,
+  Lock,
 } from 'lucide-react';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -90,7 +101,398 @@ function calculateTopPx(timeStr: string): number {
   return Math.round(totalHours * 58);
 }
 
+const KEY_TO_FULL_DAY: Record<string, string> = {
+  MON: 'Monday',
+  TUE: 'Tuesday',
+  WED: 'Wednesday',
+  THU: 'Thursday',
+  FRI: 'Friday',
+  SAT: 'Saturday',
+  SUN: 'Sunday',
+};
+
+function timeStringToMinutes(timeStr: string): number {
+  if (!timeStr) return 540;
+  const clean = timeStr.trim().toUpperCase();
+  const match = clean.match(/(\d+)(?::(\d+))?\s*(AM|PM)?/);
+  if (!match) return 540;
+  let hour = parseInt(match[1], 10);
+  const minute = match[2] ? parseInt(match[2], 10) : 0;
+  const period = match[3] || (hour >= 9 && hour < 12 ? 'AM' : 'PM');
+
+  if (period === 'PM' && hour !== 12) hour += 12;
+  if (period === 'AM' && hour === 12) hour = 0;
+
+  return hour * 60 + minute;
+}
+
+function parseDurationMinutes(durationStr?: string): number {
+  if (!durationStr) return 45;
+  const match = durationStr.match(/(\d+)/);
+  return match ? parseInt(match[1], 10) : 45;
+}
+
+function parseBufferMinutes(breakStr?: string): number {
+  if (!breakStr) return 0;
+  const match = breakStr.match(/(\d+)/);
+  return match ? parseInt(match[1], 10) : 0;
+}
+
+interface UnavailableSlot {
+  startMin: number;
+  endMin: number;
+  topPx: number;
+  heightPx: number;
+  reason: string;
+}
+
+function getDayUnavailableSlots(dayKey: string, availSettings: AvailabilitySettings): UnavailableSlot[] {
+  const fullDay = KEY_TO_FULL_DAY[dayKey] || 'Monday';
+  const dayAvail = availSettings.weeklyHours.find((d) => d.day === fullDay);
+
+  if (!dayAvail || !dayAvail.enabled || dayAvail.ranges.length === 0) {
+    return [
+      {
+        startMin: 540,
+        endMin: 1200,
+        topPx: 0,
+        heightPx: 696,
+        reason: 'Day Off',
+      },
+    ];
+  }
+
+  const parsedRanges = dayAvail.ranges
+    .map((r) => ({
+      start: Math.max(540, Math.min(1200, timeStringToMinutes(r.from))),
+      end: Math.max(540, Math.min(1200, timeStringToMinutes(r.to))),
+    }))
+    .filter((r) => r.end > r.start)
+    .sort((a, b) => a.start - b.start);
+
+  const unavailable: UnavailableSlot[] = [];
+  let pointer = 540;
+
+  for (const r of parsedRanges) {
+    if (r.start > pointer) {
+      const topPx = Math.round((pointer - 540) * (58 / 60));
+      const heightPx = Math.round((r.start - pointer) * (58 / 60));
+      unavailable.push({
+        startMin: pointer,
+        endMin: r.start,
+        topPx,
+        heightPx,
+        reason: 'Outside Working Hours',
+      });
+    }
+    pointer = Math.max(pointer, r.end);
+  }
+
+  if (pointer < 1200) {
+    const topPx = Math.round((pointer - 540) * (58 / 60));
+    const heightPx = Math.round((1200 - pointer) * (58 / 60));
+    unavailable.push({
+      startMin: pointer,
+      endMin: 1200,
+      topPx,
+      heightPx,
+      reason: 'Outside Working Hours',
+    });
+  }
+
+  return unavailable;
+}
+
+interface ConflictResult {
+  hasConflict: boolean;
+  reason?: string;
+}
+
+function checkSlotConflict(
+  targetDate: string,
+  timeStr: string,
+  durationStr: string,
+  existingSessions: ConsultationSession[],
+  existingLiveClasses: LiveClass[],
+  availSettings: AvailabilitySettings,
+  excludeSessionId?: string
+): ConflictResult {
+  const startMin = timeStringToMinutes(timeStr);
+  const durMin = parseDurationMinutes(durationStr);
+  const endMin = startMin + durMin;
+  const bufferMin = parseBufferMinutes(availSettings.bookingRules?.breakBetweenSessions);
+
+  // 1. Check Holiday / Blocked dates
+  const holiday = availSettings.blockedDates.find(
+    (b) => targetDate >= b.from && targetDate <= b.to
+  );
+  if (holiday) {
+    return {
+      hasConflict: true,
+      reason: `Holiday: ${holiday.reason} (${holiday.displayRange})`,
+    };
+  }
+
+  // 2. Check Weekly Working Hours (strictly based on toggle switch in Availability settings)
+  const parts = targetDate.split('-').map(Number);
+  const dateObj = new Date(parts[0], parts[1] - 1, parts[2]);
+  const dayOfWeekIndex = dateObj.getDay();
+  const fullDayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][dayOfWeekIndex];
+  const dayAvail = availSettings.weeklyHours.find((d) => d.day === fullDayName);
+
+  if (!dayAvail || !dayAvail.enabled || dayAvail.ranges.length === 0) {
+    return {
+      hasConflict: true,
+      reason: `${fullDayName} is a Holiday (day off in availability settings).`,
+    };
+  }
+
+  const isWithinRange = dayAvail.ranges.some((range) => {
+    const rStart = timeStringToMinutes(range.from);
+    const rEnd = timeStringToMinutes(range.to);
+    return startMin >= rStart && endMin <= rEnd;
+  });
+
+  if (!isWithinRange) {
+    const rangesStr = dayAvail.ranges.map((r) => `${r.from} – ${r.to}`).join(', ');
+    return {
+      hasConflict: true,
+      reason: `Time slot ${timeStr} (${durMin} min) is outside your working hours for ${fullDayName} (${rangesStr}).`,
+    };
+  }
+
+  // 3. Check Overlap with Existing Approved Consultations (including break buffer after session)
+  for (const sess of existingSessions) {
+    if (excludeSessionId && sess.id === excludeSessionId) continue;
+    if (sess.status === 'cancelled') continue;
+    if (sess.fullDate !== targetDate) continue;
+
+    const sessStart = timeStringToMinutes(sess.time);
+    const sessDur = parseDurationMinutes(sess.duration);
+    const sessEnd = sessStart + sessDur;
+    const sessBufferedEnd = sessEnd + bufferMin;
+
+    // Direct overlap with session
+    if (startMin < sessEnd && endMin > sessStart) {
+      return {
+        hasConflict: true,
+        reason: `Overlaps with existing consultation with ${sess.clientName} at ${sess.time} (${sess.duration} · ${sess.category}).`,
+      };
+    }
+
+    // Overlap with break buffer following the approved session
+    if (bufferMin > 0 && startMin < sessBufferedEnd && endMin > sessEnd) {
+      const breakEndTime = minutesToTimeString(sessBufferedEnd);
+      return {
+        hasConflict: true,
+        reason: `Slot overlaps with required ${bufferMin}-minute break after ${sess.clientName}'s session. Next available slot is at ${breakEndTime}.`,
+      };
+    }
+
+    // Overlap before approved session (candidate session ends without allowing required buffer)
+    if (bufferMin > 0 && endMin > sessStart - bufferMin && startMin < sessStart) {
+      return {
+        hasConflict: true,
+        reason: `Slot does not leave the required ${bufferMin}-minute break buffer before ${sess.clientName}'s consultation at ${sess.time}.`,
+      };
+    }
+  }
+
+  // 4. Check Overlap with Scheduled Live Classes
+  for (const lc of existingLiveClasses) {
+    if (lc.date !== targetDate) continue;
+    if (lc.status === 'past') continue;
+
+    const lcStart = timeStringToMinutes(lc.startTime);
+    const lcEnd = timeStringToMinutes(lc.endTime || lc.startTime);
+    const effectiveLcEnd = lcEnd > lcStart ? lcEnd : lcStart + 60;
+
+    if (startMin < effectiveLcEnd && endMin > lcStart) {
+      return {
+        hasConflict: true,
+        reason: `Overlaps with scheduled Live Class: "${lc.title}" (${lc.timeDisplay || lc.startTime}).`,
+      };
+    }
+  }
+
+  return { hasConflict: false };
+}
+
+function minutesToTimeString(totalMinutes: number): string {
+  let hour = Math.floor(totalMinutes / 60);
+  const minute = totalMinutes % 60;
+  const period = hour >= 12 ? 'PM' : 'AM';
+  if (hour === 0) hour = 12;
+  else if (hour > 12) hour -= 12;
+  const minuteStr = minute === 0 ? '00' : String(minute).padStart(2, '0');
+  return `${hour}:${minuteStr} ${period}`;
+}
+
+// 15-minute granularity candidate times from 9:00 AM to 7:45 PM
+const ALL_CANDIDATE_TIMES: string[] = (() => {
+  const times: string[] = [];
+  for (let h = 9; h <= 19; h++) {
+    for (let m = 0; m < 60; m += 15) {
+      if (h === 19 && m > 45) continue;
+      times.push(minutesToTimeString(h * 60 + m));
+    }
+  }
+  return times;
+})();
+
+interface TimeSlotGridItem {
+  time: string;
+  status: 'available' | 'booked' | 'outside_hours' | 'holiday' | 'day_off' | 'live_class';
+  conflictReason?: string;
+}
+
+function getTimeSlotsForDate(
+  targetDate: string,
+  durationStr: string,
+  existingSessions: ConsultationSession[],
+  existingLiveClasses: LiveClass[],
+  availSettings: AvailabilitySettings,
+  excludeSessionId?: string
+): TimeSlotGridItem[] {
+  const durMin = parseDurationMinutes(durationStr);
+  const bufferMin = parseBufferMinutes(availSettings.bookingRules?.breakBetweenSessions);
+
+  // Check Holiday / Blocked dates
+  const holiday = availSettings.blockedDates.find(
+    (b) => targetDate >= b.from && targetDate <= b.to
+  );
+  if (holiday) {
+    return ALL_CANDIDATE_TIMES.map((time) => ({
+      time,
+      status: 'holiday',
+      conflictReason: `Holiday: ${holiday.reason}`,
+    }));
+  }
+
+  // Check Weekly Day Off / Holiday (dynamic toggle check)
+  const parts = targetDate.split('-').map(Number);
+  const dateObj = new Date(parts[0], parts[1] - 1, parts[2]);
+  const dayOfWeekIndex = dateObj.getDay();
+  const fullDayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][dayOfWeekIndex];
+  const dayAvail = availSettings.weeklyHours.find((d) => d.day === fullDayName);
+
+  if (!dayAvail || !dayAvail.enabled || dayAvail.ranges.length === 0) {
+    return ALL_CANDIDATE_TIMES.map((time) => ({
+      time,
+      status: 'day_off',
+      conflictReason: `${fullDayName} is a Holiday`,
+    }));
+  }
+
+  return ALL_CANDIDATE_TIMES.map((time) => {
+    const startMin = timeStringToMinutes(time);
+    const endMin = startMin + durMin;
+
+    // 1. Within working ranges?
+    const isWithinRange = dayAvail.ranges.some((range) => {
+      const rStart = timeStringToMinutes(range.from);
+      const rEnd = timeStringToMinutes(range.to);
+      return startMin >= rStart && endMin <= rEnd;
+    });
+
+    if (!isWithinRange) {
+      return {
+        time,
+        status: 'outside_hours',
+        conflictReason: 'Outside working hours',
+      };
+    }
+
+    // 2. Overlaps with Consultation or its break buffer?
+    for (const sess of existingSessions) {
+      if (excludeSessionId && sess.id === excludeSessionId) continue;
+      if (sess.status === 'cancelled') continue;
+      if (sess.fullDate !== targetDate) continue;
+
+      const sessStart = timeStringToMinutes(sess.time);
+      const sessDur = parseDurationMinutes(sess.duration);
+      const sessEnd = sessStart + sessDur;
+      const sessBufferedEnd = sessEnd + bufferMin;
+
+      if (startMin < sessEnd && endMin > sessStart) {
+        return {
+          time,
+          status: 'booked',
+          conflictReason: `Booked: ${sess.clientName} (${sess.time} – ${sess.duration})`,
+        };
+      }
+
+      if (bufferMin > 0 && startMin < sessBufferedEnd && endMin > sessEnd) {
+        const breakEndTime = minutesToTimeString(sessBufferedEnd);
+        return {
+          time,
+          status: 'booked',
+          conflictReason: `${bufferMin}m Break Buffer (${sess.clientName} ends at ${breakEndTime})`,
+        };
+      }
+
+      if (bufferMin > 0 && endMin > sessStart - bufferMin && startMin < sessStart) {
+        return {
+          time,
+          status: 'booked',
+          conflictReason: `Requires ${bufferMin}m buffer before ${sess.clientName} (${sess.time})`,
+        };
+      }
+    }
+
+    // 3. Overlaps with Live Class?
+    for (const lc of existingLiveClasses) {
+      if (lc.date !== targetDate) continue;
+      if (lc.status === 'past') continue;
+
+      const lcStart = timeStringToMinutes(lc.startTime);
+      const lcEnd = timeStringToMinutes(lc.endTime || lc.startTime);
+      const effectiveLcEnd = lcEnd > lcStart ? lcEnd : lcStart + 60;
+
+      if (startMin < effectiveLcEnd && endMin > lcStart) {
+        return {
+          time,
+          status: 'live_class',
+          conflictReason: `Live Class: ${lc.title} (${lc.timeDisplay || lc.startTime})`,
+        };
+      }
+    }
+
+    return {
+      time,
+      status: 'available',
+    };
+  });
+}
+
+function findNextAvailableSlots(
+  startDateStr: string,
+  durationStr: string,
+  existingSessions: ConsultationSession[],
+  existingLiveClasses: LiveClass[],
+  availSettings: AvailabilitySettings
+): { dateStr: string; dayLabel: string; openTimes: string[] } | null {
+  const parts = startDateStr.split('-').map(Number);
+  const currentD = new Date(parts[0], parts[1] - 1, parts[2]);
+
+  for (let i = 0; i <= 7; i++) {
+    const checkD = new Date(currentD.getFullYear(), currentD.getMonth(), currentD.getDate() + i);
+    const dStr = toLocalDateString(checkD);
+    const slots = getTimeSlotsForDate(dStr, durationStr, existingSessions, existingLiveClasses, availSettings);
+    const open = slots.filter((s) => s.status === 'available').map((s) => s.time);
+    if (open.length > 0) {
+      const dayIdx = checkD.getDay();
+      const dayName = DAY_NAMES[dayIdx];
+      const monthName = MONTH_NAMES[checkD.getMonth()];
+      const dayLabel = `${dayName}, ${checkD.getDate()} ${monthName}`;
+      return { dateStr: dStr, dayLabel, openTimes: open.slice(0, 8) };
+    }
+  }
+  return null;
+}
+
 export const Consultations: React.FC = () => {
+  const navigate = useNavigate();
   const { toggleMobile } = useSidebar();
 
   // Today reference
@@ -106,6 +508,29 @@ export const Consultations: React.FC = () => {
   const [prices, setPrices] = useState<CategoryPriceConfig[]>(() =>
     loadPricesFromStorage()
   );
+  const [availability, setAvailability] = useState<AvailabilitySettings>(() =>
+    loadAvailabilityFromStorage()
+  );
+  const [liveClasses, setLiveClasses] = useState<LiveClass[]>(() =>
+    loadLiveClassesFromStorage()
+  );
+
+  // Sync state when window gains focus or storage changes (e.g. edited in Availability & Prices page)
+  useEffect(() => {
+    const handleSync = () => {
+      setAvailability(loadAvailabilityFromStorage());
+      setLiveClasses(loadLiveClassesFromStorage());
+      setPrices(loadPricesFromStorage());
+      setSessions(loadSessionsFromStorage());
+      setRequests(loadRequestsFromStorage());
+    };
+    window.addEventListener('focus', handleSync);
+    window.addEventListener('storage', handleSync);
+    return () => {
+      window.removeEventListener('focus', handleSync);
+      window.removeEventListener('storage', handleSync);
+    };
+  }, []);
 
   // Active Category Filter
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -137,6 +562,18 @@ export const Consultations: React.FC = () => {
   const [isBookingModalOpen, setIsBookingModalOpen] = useState(false);
   const [rescheduleRequest, setRescheduleRequest] = useState<ConsultationRequest | null>(null);
 
+  // Unavailable Slot Prompt Notice
+  interface UnavailableNoticeData {
+    isOpen: boolean;
+    reason: string;
+    clickedDate: string;
+    clickedTime: string;
+    suggestedDate: string;
+    suggestedDateLabel: string;
+    availableTimes: string[];
+  }
+  const [unavailableNotice, setUnavailableNotice] = useState<UnavailableNoticeData | null>(null);
+
   // New Booking Form State
   const [newClientName, setNewClientName] = useState('');
   const [newClientPhone, setNewClientPhone] = useState('');
@@ -147,6 +584,27 @@ export const Consultations: React.FC = () => {
   const [newDuration, setNewDuration] = useState('45 min');
   const [newFee, setNewFee] = useState('₹2,499');
   const [newQuestion, setNewQuestion] = useState('');
+
+  // Buffer / break between sessions in minutes (from booking rules in availability settings)
+  const bufferMinutes = useMemo(() => {
+    return parseBufferMinutes(availability.bookingRules?.breakBetweenSessions);
+  }, [availability.bookingRules?.breakBetweenSessions]);
+
+  // Real-time slot grid calculation for new booking modal
+  const bookingDateSlots = useMemo(() => {
+    return getTimeSlotsForDate(
+      newBookingDate,
+      newDuration,
+      sessions,
+      liveClasses,
+      availability
+    );
+  }, [newBookingDate, newDuration, sessions, liveClasses, availability]);
+
+  const currentSlotStatus = useMemo(() => {
+    const found = bookingDateSlots.find((s) => s.time === newTime);
+    return found ? found.status : 'outside_hours';
+  }, [bookingDateSlots, newTime]);
 
   // Reschedule Form State
   const [rescheduleDateOnly, setRescheduleDateOnly] = useState<string>(todayStr);
@@ -176,18 +634,26 @@ export const Consultations: React.FC = () => {
 
   // Derived day info for new booking date
   const derivedDayInfo = useMemo(() => {
-    if (!newBookingDate) return { dayLabel: '', isSunday: false, isPast: false };
+    if (!newBookingDate) return { dayLabel: '', isSunday: false, isPast: false, isDayOff: false, holiday: undefined };
     const parts = newBookingDate.split('-').map(Number);
     const chosen = new Date(parts[0], parts[1] - 1, parts[2]);
     const dayIdx = chosen.getDay();
     const todayZero = new Date();
     todayZero.setHours(0, 0, 0, 0);
+
+    const fullDayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][dayIdx];
+    const dayAvail = availability.weeklyHours.find((d) => d.day === fullDayName);
+    const isDayOff = Boolean(!dayAvail || !dayAvail.enabled || dayAvail.ranges.length === 0);
+    const holiday = availability.blockedDates.find((b) => newBookingDate >= b.from && newBookingDate <= b.to);
+
     return {
       dayLabel: `${DAY_NAMES[dayIdx]}, ${chosen.getDate()} ${MONTH_NAMES[chosen.getMonth()]}`,
       isSunday: dayIdx === 0,
       isPast: chosen < todayZero,
+      isDayOff,
+      holiday,
     };
-  }, [newBookingDate]);
+  }, [newBookingDate, availability]);
 
   // Dynamic Days of Week Config
   interface DayConfig {
@@ -199,6 +665,8 @@ export const Consultations: React.FC = () => {
     isToday: boolean;
     isPast: boolean;
     isDayOff?: boolean;
+    holiday?: BlockedDateRange;
+    unavailableSlots: UnavailableSlot[];
   }
 
   const daysConfig = useMemo<DayConfig[]>(() => {
@@ -212,20 +680,28 @@ export const Consultations: React.FC = () => {
       d.setHours(0, 0, 0, 0);
       const isToday = d.getTime() === todayZero.getTime();
       const isPast = d.getTime() < todayZero.getTime();
-      const isDayOff = key === 'SUN';
+      const fullDate = toLocalDateString(d);
+
+      const holiday = availability.blockedDates.find((b) => fullDate >= b.from && fullDate <= b.to);
+      const fullDay = KEY_TO_FULL_DAY[key];
+      const dayAvail = availability.weeklyHours.find((item) => item.day === fullDay);
+      const isDayOff = Boolean(!dayAvail || !dayAvail.enabled || dayAvail.ranges.length === 0);
+      const unavailableSlots = isDayOff ? [] : getDayUnavailableSlots(key, availability);
 
       return {
         key,
         label: key,
         date: String(d.getDate()),
-        fullDate: toLocalDateString(d),
+        fullDate,
         dateObj: d,
         isToday,
         isPast,
         isDayOff,
+        holiday,
+        unavailableSlots,
       };
     });
-  }, [currentDate]);
+  }, [currentDate, availability]);
 
   // Dynamic Week Title
   const weekTitle = useMemo(() => {
@@ -290,11 +766,50 @@ export const Consultations: React.FC = () => {
     }
   };
 
-  const handleSlotClick = (dayDateStr: string, hourStr: string, isPastDay: boolean) => {
+  const handleSlotClick = (
+    dayDateStr: string,
+    hourStr: string,
+    isPastDay: boolean,
+    dayKey: ConsultationSession['day']
+  ) => {
     if (isPastDay) {
       showToast('Cannot book consultations for past dates.');
       return;
     }
+
+    // Check slot conflict for clicked slot
+    const conflict = checkSlotConflict(
+      dayDateStr,
+      hourStr,
+      newDuration || '45 min',
+      sessions,
+      liveClasses,
+      availability
+    );
+
+    if (conflict.hasConflict) {
+      // Find open alternative slots on this date or next working day
+      const nextSlots = findNextAvailableSlots(
+        dayDateStr,
+        newDuration || '45 min',
+        sessions,
+        liveClasses,
+        availability
+      );
+
+      setUnavailableNotice({
+        isOpen: true,
+        reason: conflict.reason || 'This time slot is unavailable.',
+        clickedDate: dayDateStr,
+        clickedTime: hourStr,
+        suggestedDate: nextSlots?.dateStr || dayDateStr,
+        suggestedDateLabel: nextSlots?.dayLabel || dayDateStr,
+        availableTimes: nextSlots?.openTimes || [],
+      });
+      return;
+    }
+
+    // Slot is open and available! Pick exact date and time and open booking modal
     setNewBookingDate(dayDateStr);
     setNewTime(hourStr);
     setIsBookingModalOpen(true);
@@ -373,13 +888,48 @@ export const Consultations: React.FC = () => {
 
   // --- Handlers ---
   const handleConfirmRequest = (req: ConsultationRequest) => {
-    // Extract or default to today/future date
     const now = new Date();
-    const dayIdx = now.getDay();
-    const dayKey = DAY_KEYS[dayIdx];
-    const dayName = DAY_NAMES[dayIdx];
-    const monthName = MONTH_NAMES[now.getMonth()];
-    const dayNum = String(now.getDate());
+
+    // Extract time from timeSlot e.g. "Wed 2 Dec · 4:00 PM" -> "4:00 PM"
+    const matchTime = req.timeSlot.match(/(\d{1,2}(?::\d{2})?\s*(?:AM|PM))/i);
+    const timeStr = matchTime ? matchTime[1].trim() : '11:00 AM';
+
+    // Match target day from daysConfig if present, else fallback to today
+    let targetFullDate = todayStr;
+    let targetDayKey = DAY_KEYS[now.getDay()];
+    let targetDayNum = String(now.getDate());
+    let targetDayName = DAY_NAMES[now.getDay()];
+    let targetMonthName = MONTH_NAMES[now.getMonth()];
+
+    for (const d of daysConfig) {
+      if (req.timeSlot.includes(d.label) || req.timeSlot.includes(d.date)) {
+        targetFullDate = d.fullDate;
+        targetDayKey = d.key;
+        targetDayNum = d.date;
+        targetDayName = DAY_NAMES[d.dateObj.getDay()];
+        targetMonthName = MONTH_NAMES[d.dateObj.getMonth()];
+        break;
+      }
+    }
+
+    // Check slot conflict before confirming (ensuring no double-booking with buffer)
+    const conflict = checkSlotConflict(
+      targetFullDate,
+      timeStr,
+      '45 min',
+      sessions,
+      liveClasses,
+      availability
+    );
+
+    if (conflict.hasConflict) {
+      alert(`⚠️ Cannot confirm request due to scheduling conflict:\n\n${conflict.reason}\n\nPlease click "Suggest new time" to propose another open slot to ${req.clientName}.`);
+      return;
+    }
+
+    const calculatedTop = calculateTopPx(timeStr);
+    const durMin = parseDurationMinutes('45 min');
+    const calculatedHeight = Math.max(34, Math.round(durMin * (58 / 60)));
 
     const newSession: ConsultationSession = {
       id: `cs-${Date.now()}`,
@@ -393,19 +943,19 @@ export const Consultations: React.FC = () => {
       clientPhone: req.phone || '+91 98765 00000',
       clientEmail: req.email || 'client@diviineinfinity.com',
       category: req.category,
-      day: dayKey,
-      date: dayNum,
-      fullDate: todayStr,
-      time: req.timeSlot.includes('4:00 PM') ? '4 PM' : '11 AM',
-      timeDisplay: `${dayName} ${dayNum} ${monthName} · ${req.timeSlot.includes('4:00 PM') ? '4:00 PM' : '11:00 AM'}`,
+      day: targetDayKey,
+      date: targetDayNum,
+      fullDate: targetFullDate,
+      time: timeStr,
+      timeDisplay: `${targetDayName} ${targetDayNum} ${targetMonthName} · ${timeStr}`,
       duration: '45 min',
       format: 'Video call',
       fee: req.fee,
       paymentStatus: 'paid',
       status: 'confirmed',
       question: req.question,
-      topPx: req.timeSlot.includes('4:00 PM') ? 406 : 116,
-      heightPx: 41,
+      topPx: calculatedTop,
+      heightPx: calculatedHeight,
     };
 
     const updatedSessions = [...sessions, newSession];
@@ -417,7 +967,8 @@ export const Consultations: React.FC = () => {
     saveRequestsToStorage(updatedRequests);
     setSelectedSessionId(newSession.id);
 
-    showToast(`Confirmed consultation with ${req.clientName}! Added to calendar.`);
+    const bufferInfo = bufferMinutes > 0 ? ` (+${bufferMinutes}m break buffer applied)` : '';
+    showToast(`Confirmed consultation with ${req.clientName}! Added to calendar${bufferInfo}.`);
   };
 
   const handleDeclineRequest = (id: string, name: string) => {
@@ -448,6 +999,21 @@ export const Consultations: React.FC = () => {
     // STRICT VALIDATION: Cannot suggest past dates
     if (chosenDate < today) {
       alert('Cannot suggest a past date. Please select today or a future date.');
+      return;
+    }
+
+    // Check slot conflict against holidays, working hours, consultations, and live classes
+    const conflict = checkSlotConflict(
+      rescheduleDateOnly,
+      rescheduleTimeSlot,
+      '45 min',
+      sessions,
+      liveClasses,
+      availability
+    );
+
+    if (conflict.hasConflict) {
+      alert(`⚠️ Scheduling Conflict:\n\n${conflict.reason}\n\nPlease choose another time slot or date.`);
       return;
     }
 
@@ -485,6 +1051,21 @@ export const Consultations: React.FC = () => {
       return;
     }
 
+    // OVERLAP & AVAILABILITY VALIDATION
+    const conflict = checkSlotConflict(
+      newBookingDate,
+      newTime,
+      newDuration,
+      sessions,
+      liveClasses,
+      availability
+    );
+
+    if (conflict.hasConflict) {
+      alert(`⚠️ Booking Conflict:\n\n${conflict.reason}\n\nPlease choose another time slot or date.`);
+      return;
+    }
+
     const dayIdx = chosenDate.getDay();
     const dayKey = DAY_KEYS[dayIdx];
     const dayName = DAY_NAMES[dayIdx];
@@ -492,6 +1073,8 @@ export const Consultations: React.FC = () => {
     const dayNum = String(chosenDate.getDate());
 
     const calculatedTop = calculateTopPx(newTime);
+    const durMin = parseDurationMinutes(newDuration);
+    const calculatedHeight = Math.max(34, Math.round(durMin * (58 / 60)));
 
     const bookedSession: ConsultationSession = {
       id: `cs-${Date.now()}`,
@@ -518,7 +1101,7 @@ export const Consultations: React.FC = () => {
       status: 'confirmed',
       question: newQuestion.trim() || 'One-on-one numerology chart consultation.',
       topPx: calculatedTop,
-      heightPx: 41,
+      heightPx: calculatedHeight,
     };
 
     const updated = [...sessions, bookedSession];
@@ -645,14 +1228,13 @@ export const Consultations: React.FC = () => {
           {/* Action Buttons */}
           <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 shrink-0">
             {/* Availability & Prices */}
-            <button
-              type="button"
-              onClick={() => setIsAvailabilityModalOpen(true)}
+            <Link
+              to="/consultations/availability"
               className="border border-white/20 hover:border-[#fdd9a3]/60 bg-white/[0.04] hover:bg-white/[0.08] text-[#f3eefb] px-[clamp(0.75rem,0.6rem_+_0.4vw,1rem)] py-[clamp(0.4rem,0.35rem_+_0.2vw,0.55rem)] rounded-full text-[clamp(0.72rem,0.68rem_+_0.15vw,0.8125rem)] font-semibold transition-all cursor-pointer flex items-center gap-1.5 sm:gap-2"
             >
               <Sun className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#fdd9a3] stroke-[1.8] shrink-0" />
               <span className="truncate">Availability & prices</span>
-            </button>
+            </Link>
 
             {/* Book for a Client */}
             <button
@@ -889,6 +1471,20 @@ export const Consultations: React.FC = () => {
                           >
                             {day.date}
                           </span>
+
+                          {/* Reason badge directly on the day header */}
+                          {day.holiday ? (
+                            <span
+                              className="text-[7.5px] px-1 py-0.5 rounded font-extrabold text-[#fdd9a3] bg-[#fdd9a3]/20 truncate max-w-[92%] mt-0.5 shadow-sm"
+                              title={`Holiday: ${day.holiday.reason}`}
+                            >
+                              {day.holiday.reason}
+                            </span>
+                          ) : day.isDayOff ? (
+                            <span className="text-[7.5px] px-1 py-0.5 rounded font-extrabold text-[#b9addb]/80 bg-white/10 uppercase tracking-tight mt-0.5">
+                              Holiday
+                            </span>
+                          ) : null}
                         </div>
                       );
                     })}
@@ -928,25 +1524,34 @@ export const Consultations: React.FC = () => {
                         return s.day === day.key && s.date === day.date;
                       });
 
+                      const dayLiveClasses = liveClasses.filter(
+                        (lc) => lc.date === day.fullDate
+                      );
+
                       return (
                         <div
                           key={`col-${day.key}-${day.fullDate}`}
                           onClick={(e) => {
                             const rect = e.currentTarget.getBoundingClientRect();
                             const clickY = e.clientY - rect.top;
-                            const hourIdx = Math.max(0, Math.min(11, Math.floor(clickY / 58)));
-                            const clickedHour = HOURS[hourIdx] || '1:00 PM';
-                            handleSlotClick(day.fullDate, clickedHour, day.isPast);
+                            // Snap to 15 min intervals based on Y position (58px per hour, ~14.5px per 15 min)
+                            const minutesFrom9 = Math.round((clickY / 58) * 60);
+                            const snappedMinutes = Math.floor(minutesFrom9 / 15) * 15;
+                            const totalMin = Math.max(540, Math.min(1170, 540 + snappedMinutes));
+                            const clickedHour = minutesToTimeString(totalMin);
+                            handleSlotClick(day.fullDate, clickedHour, day.isPast, day.key);
                           }}
                           className={`relative h-full rounded-[8px] transition-colors group ${
-                            day.isDayOff
-                              ? 'border border-dashed border-white/10 flex items-center justify-center'
+                            day.holiday
+                              ? 'border border-white/15 bg-white/[0.015] cursor-not-allowed'
+                              : day.isDayOff
+                              ? 'border border-dashed border-white/10 flex items-center justify-center cursor-not-allowed'
                               : day.isPast
                               ? 'border-l border-white/[0.03] bg-white/[0.008] cursor-not-allowed'
                               : 'border-l border-white/[0.04] hover:bg-white/[0.025] cursor-pointer'
                           }`}
                           style={
-                            day.isDayOff
+                            day.holiday || day.isDayOff
                               ? {
                                   backgroundImage:
                                     'repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.02), rgba(255, 255, 255, 0.02) 10px, transparent 10px, transparent 20px)',
@@ -959,20 +1564,67 @@ export const Consultations: React.FC = () => {
                               : undefined
                           }
                           title={
-                            day.isPast
+                            day.holiday
+                              ? `${day.label} ${day.date} (Holiday: ${day.holiday.reason})`
+                              : day.isDayOff
+                              ? `${day.label} ${day.date} (Weekly Holiday)`
+                              : day.isPast
                               ? `${day.label} ${day.date} (Past Date - Booking disabled)`
                               : `Click to book a session on ${day.label} ${day.date}`
                           }
                         >
-                          {/* Sunday: DAY OFF Label */}
-                          {day.isDayOff && (
-                            <div
-                              className="text-[#b9addb]/60 text-[clamp(9.5px,9px_+_0.1vw,11px)] font-bold tracking-[4px] uppercase select-none pointer-events-none"
-                              style={{ writingMode: 'vertical-rl' }}
-                            >
-                              DAY OFF
+                          {/* Holiday / Blocked Date Full Column Overlay with EXACT REASON */}
+                          {day.holiday && (
+                            <div className="absolute inset-0 bg-[#2a2139]/95 border border-[#fdd9a3]/40 rounded-[8px] flex flex-col items-center justify-center p-3 z-10 pointer-events-none select-none text-center shadow-lg">
+                              <span className="px-2.5 py-0.5 rounded-full bg-[#fdd9a3]/20 border border-[#fdd9a3]/40 text-[clamp(8.5px,8px_+_0.1vw,10px)] font-extrabold uppercase tracking-wider text-[#fdd9a3] mb-2 shadow-sm">
+                                HOLIDAY
+                              </span>
+                              <span className="font-serif text-[clamp(14px,13px_+_0.3vw,17px)] font-normal text-[#f3eefb] px-1 line-clamp-3 leading-snug">
+                                {day.holiday.reason}
+                              </span>
+                              <span className="text-[clamp(9.5px,9px_+_0.1vw,11px)] text-[#b9addb] mt-1.5 font-medium">
+                                {day.holiday.displayRange || 'All Day'}
+                              </span>
                             </div>
                           )}
+
+                          {/* Day Off / Holiday Toggle (Displays specific day name e.g. Sunday or off day) */}
+                          {day.isDayOff && !day.holiday && (
+                            <div className="absolute inset-0 bg-[#231c34]/90 border border-white/10 rounded-[8px] flex flex-col items-center justify-center p-3 z-10 pointer-events-none select-none text-center">
+                              <span className="px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-[clamp(8.5px,8px_+_0.1vw,10px)] font-extrabold uppercase tracking-wider text-[#d5cde6] mb-2 shadow-sm">
+                                HOLIDAY
+                              </span>
+                              <span className="font-serif text-[clamp(14px,13px_+_0.3vw,17px)] font-normal text-[#f7d2a0] px-1 leading-snug">
+                                {KEY_TO_FULL_DAY[day.key] || day.label}
+                              </span>
+                              <span className="text-[clamp(9.5px,9px_+_0.1vw,11px)] text-[#b9addb]/75 mt-1 font-medium">
+                                Weekly Holiday
+                              </span>
+                            </div>
+                          )}
+
+                          {/* Partial Day Unavailabilities (Outside working hours) */}
+                          {!day.isDayOff &&
+                            !day.holiday &&
+                            day.unavailableSlots.map((slot, sIdx) => (
+                              <div
+                                key={`unavail-${sIdx}`}
+                                className="absolute inset-x-0.5 bg-[#1f1932]/75 border border-dashed border-white/10 rounded-[6px] z-[5] flex items-center justify-center pointer-events-none select-none overflow-hidden"
+                                style={{
+                                  top: `${slot.topPx}px`,
+                                  height: `${slot.heightPx}px`,
+                                  backgroundImage:
+                                    'repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.02), rgba(255, 255, 255, 0.02) 8px, transparent 8px, transparent 16px)',
+                                }}
+                                title={slot.reason}
+                              >
+                                {slot.heightPx >= 28 && (
+                                  <span className="text-[8.5px] uppercase tracking-wider font-semibold text-[#8e85a6]/60">
+                                    Unavailable
+                                  </span>
+                                )}
+                              </div>
+                            ))}
 
                           {/* Today Current Time Red Indicator Line (~2:20 PM) - only shown when today is active */}
                           {day.isToday && isTodaySelected && (
@@ -984,46 +1636,155 @@ export const Consultations: React.FC = () => {
                             </div>
                           )}
 
-                          {/* Placed Session Blocks */}
+                          {/* Live Classes (Rendered as Grey Blockages) */}
+                          {!day.holiday &&
+                            dayLiveClasses.map((lc) => {
+                              const lcTop = calculateTopPx(lc.startTime);
+                              const durMin =
+                                timeStringToMinutes(lc.endTime) -
+                                timeStringToMinutes(lc.startTime);
+                              const lcHeight = Math.max(
+                                34,
+                                Math.round((durMin > 0 ? durMin : 60) * (58 / 60))
+                              );
+
+                              return (
+                                <div
+                                  key={lc.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    showToast(
+                                      `Live Class: "${lc.title}" · ${
+                                        lc.timeDisplay || lc.startTime
+                                      } (${lc.course})`
+                                    );
+                                  }}
+                                  className="absolute inset-x-0.5 rounded-[clamp(6px,5px_+_0.2vw,8px)] p-[clamp(4px,3px_+_0.2vw,6px)] z-10 overflow-hidden flex flex-col justify-between leading-tight shadow-md bg-[#383147]/95 border border-[#6b6088] text-[#e2dcee] hover:border-[#9d92b8] hover:scale-[1.02] active:scale-95 transition-all cursor-pointer select-none"
+                                  style={{
+                                    top: `${lcTop}px`,
+                                    height: `${lcHeight}px`,
+                                  }}
+                                  title={`Live Class: ${lc.title} · ${
+                                    lc.timeDisplay || lc.startTime
+                                  } (${lc.course})`}
+                                >
+                                  {/* Top: Time & Live Class Badge */}
+                                  <div className="flex items-center justify-between gap-1">
+                                    <span className="text-[clamp(8px,7.5px_+_0.1vw,9.5px)] font-bold text-[#b9addb] truncate">
+                                      {lc.startTime}
+                                    </span>
+                                    <span className="px-1 py-0.5 rounded text-[7px] sm:text-[8px] font-extrabold uppercase bg-white/10 text-[#d8d0ee] tracking-wide shrink-0">
+                                      LIVE CLASS
+                                    </span>
+                                  </div>
+
+                                  {/* Middle: Class Title */}
+                                  <div className="text-[clamp(9.5px,9px_+_0.15vw,11px)] font-bold text-[#f3eefb] truncate leading-tight">
+                                    {lc.title}
+                                  </div>
+
+                                  {/* Bottom: Course */}
+                                  {lcHeight >= 45 && (
+                                    <div className="text-[clamp(8px,7.5px_+_0.1vw,9.5px)] text-[#b9addb]/80 truncate">
+                                      {lc.course}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+
+                          {/* Placed Session Blocks & Break Buffer Zones */}
                           {daySessions.map((session) => {
                             const styles = getCategoryStyles(session.category);
                             const isSelected = selectedSession?.id === session.id;
+                            const sessDur = parseDurationMinutes(session.duration);
+                            const sessStart = timeStringToMinutes(session.time);
+                            const sessEnd = sessStart + sessDur;
+                            const sessBufferedEnd = sessEnd + bufferMinutes;
+                            const freeAtTime = minutesToTimeString(sessBufferedEnd);
+
+                            const sessionTop = calculateTopPx(session.time);
+                            const sessionHeight = Math.max(34, Math.round(sessDur * (58 / 60)));
+
+                            const bufferTop = sessionTop + sessionHeight;
+                            const bufferHeight = Math.max(14, Math.round(bufferMinutes * (58 / 60)));
 
                             return (
-                              <div
-                                key={session.id}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleSessionClick(session.id);
-                                }}
-                                className={`absolute inset-x-0.5 rounded-[clamp(6px,5px_+_0.2vw,8px)] p-[clamp(4px,3px_+_0.2vw,6px)] transition-all cursor-pointer z-10 overflow-hidden flex flex-col justify-between leading-tight shadow-sm hover:scale-[1.03] active:scale-95 ${
-                                  styles.bg
-                                } ${styles.text} ${
-                                  isSelected ? 'ring-2 ring-[#fdd9a3] shadow-lg scale-[1.02]' : ''
-                                }`}
-                                style={{
-                                  top: `${session.topPx}px`,
-                                  height: `${session.heightPx}px`,
-                                }}
-                                title={`${session.time} · ${session.clientName} (${session.category})`}
-                              >
-                                {/* Top: Time */}
-                                <div className="text-[clamp(8.5px,8px_+_0.1vw,10px)] font-bold opacity-85 truncate">
-                                  {session.time}
+                              <React.Fragment key={session.id}>
+                                {/* Session Card */}
+                                <div
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleSessionClick(session.id);
+                                  }}
+                                  className={`absolute inset-x-0.5 rounded-[clamp(6px,5px_+_0.2vw,8px)] p-[clamp(4px,3px_+_0.2vw,6px)] transition-all cursor-pointer z-10 overflow-hidden flex flex-col justify-between leading-tight shadow-sm hover:scale-[1.03] active:scale-95 ${
+                                    styles.bg
+                                  } ${styles.text} ${
+                                    isSelected ? 'ring-2 ring-[#fdd9a3] shadow-lg scale-[1.02]' : ''
+                                  }`}
+                                  style={{
+                                    top: `${sessionTop}px`,
+                                    height: `${sessionHeight}px`,
+                                  }}
+                                  title={`${session.time} · ${session.clientName} (${session.category})${
+                                    bufferMinutes > 0 ? ` +${bufferMinutes}m break until ${freeAtTime}` : ''
+                                  }`}
+                                >
+                                  {/* Top: Time & Buffer Badge */}
+                                  <div className="flex items-center justify-between gap-1 opacity-90 truncate">
+                                    <span className="text-[clamp(8.5px,8px_+_0.1vw,10px)] font-bold truncate">
+                                      {session.time}
+                                    </span>
+                                    {bufferMinutes > 0 && sessionHeight >= 36 && (
+                                      <span className="text-[7.5px] uppercase font-bold tracking-wider px-1 py-0.2 rounded bg-black/15 text-current shrink-0">
+                                        +{bufferMinutes}m break
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {/* Middle: Client Name */}
+                                  <div className="text-[clamp(10.5px,10px_+_0.15vw,12px)] font-bold truncate leading-snug">
+                                    {session.clientName}
+                                  </div>
+
+                                  {/* Bottom: Category or Subtitle */}
+                                  {sessionHeight >= 45 && (
+                                    <div className="text-[clamp(8.5px,8px_+_0.1vw,10px)] opacity-75 truncate">
+                                      {session.subtitle || session.category}
+                                    </div>
+                                  )}
                                 </div>
 
-                                {/* Middle: Client Name */}
-                                <div className="text-[clamp(10.5px,10px_+_0.15vw,12px)] font-bold truncate leading-snug">
-                                  {session.clientName}
-                                </div>
-
-                                {/* Bottom: Category or Subtitle */}
-                                {session.heightPx >= 45 && (
-                                  <div className="text-[clamp(8.5px,8px_+_0.1vw,10px)] opacity-75 truncate">
-                                    {session.subtitle || session.category}
+                                {/* Break Buffer Zone (Rendered directly under confirmed session when buffer > 0) */}
+                                {bufferMinutes > 0 && session.status !== 'cancelled' && (
+                                  <div
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      showToast(
+                                        `Break Buffer (${bufferMinutes} min) after ${session.clientName}. Next slot opens at ${freeAtTime}.`
+                                      );
+                                    }}
+                                    className="absolute inset-x-0.5 rounded-[5px] border border-dashed border-[#fdd9a3]/35 bg-[#251b3a]/90 text-[#fdd9a3] z-[9] flex items-center justify-between px-1.5 py-0.5 text-[8.5px] font-medium shadow-sm transition-all hover:border-[#fdd9a3]/70 hover:bg-[#2e2246] cursor-pointer overflow-hidden"
+                                    style={{
+                                      top: `${bufferTop}px`,
+                                      height: `${bufferHeight}px`,
+                                      backgroundImage:
+                                        'repeating-linear-gradient(135deg, rgba(253, 217, 163, 0.05), rgba(253, 217, 163, 0.05) 6px, transparent 6px, transparent 12px)',
+                                    }}
+                                    title={`Break between sessions (${bufferMinutes}m buffer) after ${session.clientName} · Free at ${freeAtTime}`}
+                                  >
+                                    <div className="flex items-center gap-1 truncate font-semibold">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-[#fdd9a3] animate-pulse shrink-0" />
+                                      <span className="truncate">+{bufferMinutes}m Break</span>
+                                    </div>
+                                    {bufferHeight >= 18 && (
+                                      <span className="text-[7.5px] text-[#fdd9a3]/90 font-bold shrink-0">
+                                        Free at {freeAtTime}
+                                      </span>
+                                    )}
                                   </div>
                                 )}
-                              </div>
+                              </React.Fragment>
                             );
                           })}
                         </div>
@@ -1201,8 +1962,8 @@ export const Consultations: React.FC = () => {
               <div className="flex items-center gap-2 pt-1 border-t border-white/10">
                 <button
                   type="button"
-                  onClick={() => showToast(`Opened booking file for ${selectedSession.clientName}`)}
-                  className="flex-1 h-[clamp(32px,30px_+_0.5vw,36px)] rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-[#f3eefb] text-[clamp(11px,10.5px_+_0.1vw,12px)] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer px-[clamp(8px,6px_+_0.4vw,14px)]"
+                  onClick={() => navigate(`/consultations/booking/${selectedSession.id}`)}
+                  className="flex-1 h-[clamp(32px,30px_+_0.5vw,36px)] rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-[#f3eefb] text-[clamp(11px,10.5px_+_0.1vw,12px)] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer px-[clamp(8px,6px_+_0.4vw,14px)] active:scale-95"
                 >
                   <ExternalLink className="w-3.5 h-3.5 text-[#fdd9a3] shrink-0" />
                   <span className="truncate">Open booking</span>
@@ -1365,8 +2126,8 @@ export const Consultations: React.FC = () => {
                 </div>
               </div>
 
-              {/* Category & Fee */}
-              <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+              {/* Category, Duration & Fee */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-2.5">
                 <div className="space-y-1">
                   <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">Category</label>
                   <select
@@ -1374,8 +2135,14 @@ export const Consultations: React.FC = () => {
                     onChange={(e) => {
                       const cat = e.target.value as ConsultationSession['category'];
                       setNewCategory(cat);
-                      const matchingPrice = prices.find((p) => p.category === cat);
-                      if (matchingPrice) setNewFee(`₹${matchingPrice.price}`);
+                      const matchingType = availability.consultationTypes.find((t) => t.category === cat);
+                      if (matchingType) {
+                        setNewFee(`₹${matchingType.price}`);
+                        setNewDuration(`${matchingType.lengthMin} min`);
+                      } else {
+                        const matchingPrice = prices.find((p) => p.category === cat);
+                        if (matchingPrice) setNewFee(`₹${matchingPrice.price}`);
+                      }
                     }}
                     className="w-full h-[clamp(34px,32px_+_0.4vw,40px)] px-2.5 sm:px-3 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-[#241748] border border-white/20 text-[clamp(11.5px,11px_+_0.15vw,13.5px)] text-[#f3eefb] focus:outline-none focus:border-[#fdd9a3] cursor-pointer"
                   >
@@ -1386,6 +2153,21 @@ export const Consultations: React.FC = () => {
                     <option value="Health">Health</option>
                   </select>
                 </div>
+
+                <div className="space-y-1">
+                  <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">Duration</label>
+                  <select
+                    value={newDuration}
+                    onChange={(e) => setNewDuration(e.target.value)}
+                    className="w-full h-[clamp(34px,32px_+_0.4vw,40px)] px-2.5 sm:px-3 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-[#241748] border border-white/20 text-[clamp(11.5px,11px_+_0.15vw,13.5px)] text-[#f3eefb] focus:outline-none focus:border-[#fdd9a3] cursor-pointer"
+                  >
+                    <option value="30 min">30 min</option>
+                    <option value="45 min">45 min</option>
+                    <option value="60 min">60 min</option>
+                    <option value="90 min">90 min</option>
+                  </select>
+                </div>
+
                 <div className="space-y-1">
                   <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">Fee</label>
                   <input
@@ -1397,55 +2179,120 @@ export const Consultations: React.FC = () => {
                 </div>
               </div>
 
-              {/* Date & Time Slot */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">
-                      Date *
-                    </label>
-                    <span className="text-[10.5px] font-bold text-[#fdd9a3]">
-                      {derivedDayInfo.dayLabel}
-                    </span>
-                  </div>
-                  <input
-                    type="date"
-                    required
-                    min={todayStr}
-                    value={newBookingDate}
-                    onChange={(e) => setNewBookingDate(e.target.value)}
-                    className="w-full h-[clamp(34px,32px_+_0.4vw,40px)] px-3 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-[#241748] border border-white/20 text-[clamp(11.5px,11px_+_0.15vw,13.5px)] text-[#f3eefb] focus:outline-none focus:border-[#fdd9a3] cursor-pointer [color-scheme:dark]"
-                  />
-                  {derivedDayInfo.isSunday && (
-                    <p className="text-[10px] text-[#ffb480] m-0 font-medium leading-tight">
-                      ⚠️ Sunday is usually marked as Day Off
-                    </p>
-                  )}
+              {/* Date Selection */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">
+                    Date *
+                  </label>
+                  <span className="text-[10.5px] font-bold text-[#fdd9a3]">
+                    {derivedDayInfo.dayLabel}
+                  </span>
+                </div>
+                <input
+                  type="date"
+                  required
+                  min={todayStr}
+                  value={newBookingDate}
+                  onChange={(e) => setNewBookingDate(e.target.value)}
+                  className="w-full h-[clamp(34px,32px_+_0.4vw,40px)] px-3 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-[#241748] border border-white/20 text-[clamp(11.5px,11px_+_0.15vw,13.5px)] text-[#f3eefb] focus:outline-none focus:border-[#fdd9a3] cursor-pointer [color-scheme:dark]"
+                />
+                {derivedDayInfo.holiday && (
+                  <p className="text-[10px] text-[#ff8a8a] m-0 font-medium leading-tight">
+                    🚫 Holiday: {derivedDayInfo.holiday.reason}
+                  </p>
+                )}
+                {derivedDayInfo.isDayOff && !derivedDayInfo.holiday && (
+                  <p className="text-[10px] text-[#ffb480] m-0 font-medium leading-tight">
+                    🌿 Sunday is a Holiday
+                  </p>
+                )}
+              </div>
+
+              {/* Time Slot Selection Grid (Only available working slots can be booked) */}
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between">
+                  <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">
+                    Select Time Slot from Grid *
+                  </label>
+                  <span className="text-[10.5px] font-bold text-[#fdd9a3]">
+                    Selected: {newTime} ({newDuration})
+                  </span>
                 </div>
 
-                <div className="space-y-1">
-                  <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">Time Slot</label>
-                  <select
-                    value={newTime}
-                    onChange={(e) => setNewTime(e.target.value)}
-                    className="w-full h-[clamp(34px,32px_+_0.4vw,40px)] px-2.5 sm:px-3 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-[#241748] border border-white/20 text-[clamp(11.5px,11px_+_0.15vw,13.5px)] text-[#f3eefb] focus:outline-none focus:border-[#fdd9a3] cursor-pointer"
-                  >
-                    <option value="9:00 AM">9:00 AM</option>
-                    <option value="10:00 AM">10:00 AM</option>
-                    <option value="10:30 AM">10:30 AM</option>
-                    <option value="11:00 AM">11:00 AM</option>
-                    <option value="11:30 AM">11:30 AM</option>
-                    <option value="12:00 PM">12:00 PM</option>
-                    <option value="1:00 PM">1:00 PM</option>
-                    <option value="2:00 PM">2:00 PM</option>
-                    <option value="3:00 PM">3:00 PM</option>
-                    <option value="4:00 PM">4:00 PM</option>
-                    <option value="5:00 PM">5:00 PM</option>
-                    <option value="6:00 PM">6:00 PM</option>
-                    <option value="6:30 PM">6:30 PM</option>
-                    <option value="7:00 PM">7:00 PM</option>
-                  </select>
-                </div>
+                {derivedDayInfo.holiday ? (
+                  <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-center space-y-0.5">
+                    <p className="text-[12px] font-bold text-[#ff8a8a] m-0">
+                      Holiday: {derivedDayInfo.holiday.reason}
+                    </p>
+                    <p className="text-[11px] text-[#b9addb] m-0">
+                      We have other times available too! Please select another date.
+                    </p>
+                  </div>
+                ) : derivedDayInfo.isDayOff ? (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-center space-y-0.5">
+                    <p className="text-[12px] font-bold text-[#ffb480] m-0">
+                      Sunday is a Holiday
+                    </p>
+                    <p className="text-[11px] text-[#b9addb] m-0">
+                      We have other times available Monday to Saturday! Please pick a working day.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5 max-h-[160px] overflow-y-auto p-2 rounded-xl bg-black/25 border border-white/10 [scrollbar-width:thin]">
+                    {bookingDateSlots.map((slot) => {
+                      const isSelected = newTime === slot.time;
+                      const isAvailable = slot.status === 'available';
+
+                      return (
+                        <button
+                          key={slot.time}
+                          type="button"
+                          disabled={!isAvailable}
+                          onClick={() => setNewTime(slot.time)}
+                          title={slot.conflictReason || `Click to select ${slot.time}`}
+                          className={`px-1.5 py-1.5 rounded-lg text-[clamp(10px,9.5px_+_0.1vw,11.5px)] font-bold transition-all text-center flex flex-col items-center justify-center relative select-none ${
+                            isSelected
+                              ? 'bg-[#fdd9a3] text-[#3a2468] ring-2 ring-[#fdd9a3] shadow-md scale-[1.03] z-10'
+                              : isAvailable
+                              ? 'bg-white/[0.08] hover:bg-[#fdd9a3]/25 hover:text-[#fdd9a3] text-[#f3eefb] cursor-pointer active:scale-95'
+                              : slot.conflictReason?.includes('Break')
+                              ? 'bg-amber-500/10 border border-amber-500/25 text-amber-300/50 cursor-not-allowed'
+                              : slot.status === 'booked'
+                              ? 'bg-red-500/10 border border-red-500/20 text-red-300/40 cursor-not-allowed line-through'
+                              : slot.status === 'live_class'
+                              ? 'bg-[#383147]/80 border border-[#6b6088]/40 text-[#b9addb]/50 cursor-not-allowed'
+                              : 'bg-white/[0.02] border border-dashed border-white/5 text-white/20 cursor-not-allowed'
+                          }`}
+                        >
+                          <span>{slot.time}</span>
+                          {!isAvailable && (
+                            <span className="text-[7.5px] uppercase font-bold tracking-tighter opacity-70 leading-none mt-0.5">
+                              {slot.conflictReason?.includes('Break')
+                                ? 'Break'
+                                : slot.status === 'booked'
+                                ? 'Booked'
+                                : slot.status === 'live_class'
+                                ? 'Class'
+                                : slot.status === 'holiday'
+                                ? 'Holiday'
+                                : slot.status === 'day_off'
+                                ? 'Holiday'
+                                : 'Closed'}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Conflict Notice if currently selected time is not bookable */}
+                {currentSlotStatus !== 'available' && !derivedDayInfo.holiday && !derivedDayInfo.isDayOff && (
+                  <p className="text-[10.5px] text-[#ff8a8a] m-0 font-medium leading-tight">
+                    ⚠️ {newTime} is {currentSlotStatus === 'booked' ? 'already booked (overlapping timings)' : currentSlotStatus === 'live_class' ? 'during a scheduled Live Class' : 'outside working hours'}. Please select an open slot from the grid above.
+                  </p>
+                )}
               </div>
 
               {/* Consultation Question */}
@@ -1472,7 +2319,18 @@ export const Consultations: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 sm:px-5 sm:py-2 rounded-full bg-[#fdd9a3] hover:bg-[#ffe3b8] text-[#3a2468] text-[clamp(10.5px,10px_+_0.1vw,12px)] font-bold transition-all shadow-md active:scale-95 cursor-pointer"
+                  disabled={
+                    currentSlotStatus !== 'available' ||
+                    derivedDayInfo.isDayOff ||
+                    Boolean(derivedDayInfo.holiday)
+                  }
+                  className={`px-4 py-1.5 sm:px-5 sm:py-2 rounded-full font-bold text-[clamp(10.5px,10px_+_0.1vw,12px)] transition-all shadow-md ${
+                    currentSlotStatus !== 'available' ||
+                    derivedDayInfo.isDayOff ||
+                    Boolean(derivedDayInfo.holiday)
+                      ? 'bg-white/10 text-white/35 cursor-not-allowed'
+                      : 'bg-[#fdd9a3] hover:bg-[#ffe3b8] text-[#3a2468] active:scale-95 cursor-pointer'
+                  }`}
                 >
                   Confirm & Book
                 </button>
@@ -1561,6 +2419,98 @@ export const Consultations: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4: Unavailable Slot with Open Alternative Times Notice */}
+      {unavailableNotice && unavailableNotice.isOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-[clamp(0.75rem,0.5rem_+_0.8vw,1.25rem)] bg-black/75 backdrop-blur-sm animate-in fade-in">
+          <div className="w-full max-w-[clamp(310px,94vw,480px)] rounded-[clamp(14px,12px_+_0.6vw,20px)] bg-[#1e153e] border border-[rgba(253,217,163,0.35)] shadow-2xl p-[clamp(1.1rem,0.9rem_+_0.8vw,1.5rem)] space-y-3.5">
+            <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-2.5">
+              <div className="flex items-center gap-2 text-[#f7d2a0]">
+                <AlertTriangle className="w-5 h-5 text-[#ff8a8a] shrink-0" />
+                <h3 className="font-serif text-[clamp(17px,16px_+_0.3vw,20px)] m-0 font-normal leading-tight">
+                  This time is unavailable
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUnavailableNotice(null)}
+                className="w-7 h-7 rounded-full flex items-center justify-center text-[#b9addb] hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Reason banner */}
+            <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10 text-[clamp(11.5px,11px_+_0.15vw,13px)] text-[#f3eefb] space-y-1">
+              <p className="text-[#ffb480] font-bold m-0 flex items-center gap-1.5">
+                <span>⚠️</span>
+                <span>{unavailableNotice.reason}</span>
+              </p>
+              <p className="text-[#b9addb] text-[11px] m-0">
+                Clicked slot: <strong>{unavailableNotice.clickedTime}</strong> on {unavailableNotice.clickedDate}
+              </p>
+            </div>
+
+            {/* Alternative open slots */}
+            <div className="space-y-2">
+              <p className="text-[clamp(12px,11.5px_+_0.15vw,13.5px)] font-bold text-[#f7d2a0] m-0">
+                We have other times available too! You can book below:
+              </p>
+              <p className="text-[11px] text-[#b9addb] m-0">
+                Available slots on <strong>{unavailableNotice.suggestedDateLabel}</strong>:
+              </p>
+
+              {unavailableNotice.availableTimes.length === 0 ? (
+                <p className="text-[11.5px] text-[#b9addb] italic py-2 m-0 text-center bg-white/[0.03] rounded-lg">
+                  No other slots available on this week. Please check weekly availability settings.
+                </p>
+              ) : (
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 pt-1 max-h-[170px] overflow-y-auto [scrollbar-width:thin]">
+                  {unavailableNotice.availableTimes.map((timeSlot) => (
+                    <button
+                      key={timeSlot}
+                      type="button"
+                      onClick={() => {
+                        setNewBookingDate(unavailableNotice.suggestedDate);
+                        setNewTime(timeSlot);
+                        setUnavailableNotice(null);
+                        setIsBookingModalOpen(true);
+                      }}
+                      className="px-2 py-1.5 rounded-lg bg-[#fdd9a3]/10 hover:bg-[#fdd9a3] text-[#fdd9a3] hover:text-[#3a2468] border border-[#fdd9a3]/30 hover:border-[#fdd9a3] text-[clamp(10.5px,10px_+_0.1vw,12px)] font-bold transition-all text-center cursor-pointer shadow-sm active:scale-95"
+                    >
+                      {timeSlot}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setUnavailableNotice(null)}
+                className="px-4 py-1.5 rounded-full border border-white/20 text-[11.5px] font-semibold text-[#b9addb] hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                Close
+              </button>
+              {unavailableNotice.availableTimes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewBookingDate(unavailableNotice.suggestedDate);
+                    setNewTime(unavailableNotice.availableTimes[0]);
+                    setUnavailableNotice(null);
+                    setIsBookingModalOpen(true);
+                  }}
+                  className="px-4 py-1.5 rounded-full bg-[#fdd9a3] hover:bg-[#ffe3b8] text-[#3a2468] text-[11.5px] font-bold shadow-md cursor-pointer active:scale-95"
+                >
+                  Book Next Open Slot ({unavailableNotice.availableTimes[0]})
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -1,8 +1,11 @@
+"use client";
+
 import * as React from "react";
 import Image from "next/image";
 import { cn } from "@/lib";
 import { SectionOrnament } from "@/components/shared/SectionOrnament";
 import { featuredReadsData, type FeaturedReadsData } from "@/data/blogs";
+import { fetchPublishedBlogs } from "@/lib/blogs-api";
 import { BlogCard } from "./BlogCard";
 
 export interface FeaturedReadsSectionProps
@@ -27,10 +30,40 @@ export function FeaturedReadsSection({
   className,
   ...props
 }: FeaturedReadsSectionProps) {
+  const [livePosts, setLivePosts] = React.useState(
+    propData?.posts ?? featuredReadsData.posts
+  );
+  const [loaded, setLoaded] = React.useState(Boolean(propData?.posts));
+
+  React.useEffect(() => {
+    if (propData?.posts) {
+      setLivePosts(propData.posts);
+      setLoaded(true);
+      return;
+    }
+    let active = true;
+    fetchPublishedBlogs()
+      .then((all) => {
+        if (!active) return;
+        const featured = all.filter((p) => p.featured);
+        setLivePosts(featured.slice(0, 3));
+      })
+      .finally(() => {
+        if (active) setLoaded(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [propData?.posts]);
+
+  if (loaded && livePosts.length === 0) {
+    return null;
+  }
+
   const data: FeaturedReadsData = {
     ...featuredReadsData,
     ...propData,
-    posts: propData?.posts ?? featuredReadsData.posts,
+    posts: livePosts,
   };
 
   return (

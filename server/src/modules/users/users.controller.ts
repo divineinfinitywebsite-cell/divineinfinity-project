@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { UsersService } from './users.service';
+import { AuthModel } from '../auth/auth.model';
 
 export class UsersController {
   static async listStudents(_req: Request, res: Response): Promise<void> {
@@ -53,6 +54,24 @@ export class UsersController {
       res.status(200).json({ success: true, data: user });
     } catch (err: any) {
       res.status(400).json({ success: false, error: err.message });
+    }
+  }
+
+  static async deleteMe(req: Request, res: Response): Promise<void> {
+    try {
+      const userId = req.user?.id;
+      if (!userId) {
+        res.status(401).json({ success: false, error: 'Unauthorized' });
+        return;
+      }
+      const deleted = await AuthModel.deleteAccountPermanently(userId);
+      if (!deleted) {
+        res.status(404).json({ success: false, error: 'Account not found' });
+        return;
+      }
+      res.status(200).json({ success: true, message: 'Account deleted successfully.' });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message || 'Failed to delete account' });
     }
   }
 }

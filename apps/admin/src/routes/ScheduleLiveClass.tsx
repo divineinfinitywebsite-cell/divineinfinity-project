@@ -15,7 +15,7 @@ export const ScheduleLiveClass: React.FC = () => {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [whoCanJoin, setWhoCanJoin] = useState<'course' | 'all'>('course');
-  const [course, setCourse] = useState('Numerology Foundations');
+  const [course, setCourse] = useState('');
 
   const [date, setDate] = useState('2026-11-14');
   const [startTime, setStartTime] = useState('11:00 AM');
@@ -75,6 +75,9 @@ export const ScheduleLiveClass: React.FC = () => {
       'Name Correction Masterclass': 118,
       'Business Numerology Workshop': 84,
     };
+    if (!course) {
+      return 'Select a course to invite its students';
+    }
     const count = courseMap[course] || 238;
     return `${count} students of ${course} invited`;
   }, [whoCanJoin, course]);
@@ -100,6 +103,13 @@ export const ScheduleLiveClass: React.FC = () => {
       return;
     }
 
+    if (whoCanJoin === 'course' && !course) {
+      alert('Please select a course before scheduling.');
+      const courseSelect = document.getElementById('class-course-select');
+      if (courseSelect) courseSelect.focus();
+      return;
+    }
+
     // Calculate end time
     const [startHourStr, minuteAndPeriod] = startTime.split(':');
     const [minuteStr, period] = (minuteAndPeriod || '00 AM').split(' ');
@@ -114,11 +124,9 @@ export const ScheduleLiveClass: React.FC = () => {
     const endHour12 = endHour24 % 12 === 0 ? 12 : endHour24 % 12;
     const endTimeFormatted = `${endHour12}:${String(endMin).padStart(2, '0')} ${endPeriod}`;
 
-    let resolvedMeetingUrl = 'https://meet.google.com/divine-' + Math.random().toString(36).substring(2, 8);
-    if (platform === 'Zoom') {
+    let resolvedMeetingUrl = customLink.trim() || 'https://meet.google.com/new';
+    if (platform === 'Zoom' && !customLink.trim()) {
       resolvedMeetingUrl = 'https://zoom.us/j/' + Math.floor(1000000000 + Math.random() * 9000000000);
-    } else if (platform === 'My own link' && customLink.trim()) {
-      resolvedMeetingUrl = customLink.trim();
     }
 
     const newClass: LiveClass = {
@@ -513,6 +521,9 @@ export const ScheduleLiveClass: React.FC = () => {
                       onChange={(e) => setCourse(e.target.value)}
                       className="w-full h-[44px] sm:h-[46px] bg-[#3a256a] border border-white/[0.14] rounded-[10px] px-3 sm:px-[14px] pr-10 text-[14px] sm:text-[15px] text-[#f3eefb] outline-none focus:border-[#fdd9a3] appearance-none cursor-pointer"
                     >
+                      <option value="" disabled className="bg-[#2a1c4a] text-[#b9addb]">
+                        Select a course...
+                      </option>
                       <option value="Numerology Foundations" className="bg-[#2a1c4a] text-[#f3eefb]">
                         Numerology Foundations
                       </option>
@@ -750,10 +761,34 @@ export const ScheduleLiveClass: React.FC = () => {
                   <div className="flex flex-col min-w-0">
                     <span className="text-[14px] sm:text-[15px] text-[#f3eefb] leading-tight">Google Meet</span>
                     <span className="text-[12px] sm:text-[12.5px] text-[#b9addb] leading-tight mt-0.5">
-                      A link is created automatically
+                      Create a Meet in Google Calendar and paste the link below
                     </span>
                   </div>
                 </div>
+
+                {platform === 'Google Meet' && (
+                  <div className="mt-1 pl-6 sm:pl-7 flex flex-col gap-2">
+                    <a
+                      href={`https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(
+                        title.trim() || 'Diviine Infinity Live Class'
+                      )}&details=${encodeURIComponent(
+                        `${course}${description.trim() ? ` — ${description.trim()}` : ''}`
+                      )}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-2 self-start h-[36px] px-4 rounded-full border border-[#fdd9a3]/60 text-[#fdd9a3] hover:bg-[#fdd9a3]/10 text-[13px] font-bold no-underline transition-colors"
+                    >
+                      <span>Create Meet in Google Calendar ↗</span>
+                    </a>
+                    <input
+                      type="url"
+                      value={customLink}
+                      onChange={(e) => setCustomLink(e.target.value)}
+                      placeholder="Paste Google Meet link (https://meet.google.com/xxx-yyyy-zzz)"
+                      className="w-full h-[44px] sm:h-[46px] bg-white/[0.08] border border-white/[0.14] rounded-[10px] px-3 sm:px-[14px] text-[14px] sm:text-[15px] text-[#f3eefb] placeholder:text-[#b9addb]/60 outline-none focus:border-[#fdd9a3]"
+                    />
+                  </div>
+                )}
 
                 {/* 2. Zoom */}
                 <div

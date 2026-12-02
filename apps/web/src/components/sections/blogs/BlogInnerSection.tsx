@@ -121,6 +121,7 @@ export function BlogInnerSection({
                 alt={imageAlt || title}
                 fill
                 priority
+                unoptimized={imageSrc.startsWith("data:") || imageSrc.startsWith("http")}
                 sizes="(max-width: 768px) 100vw, (max-width: 1440px) 90vw, 1280px"
                 className="object-cover object-center"
               />

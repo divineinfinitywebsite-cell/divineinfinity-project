@@ -25,8 +25,7 @@ export const siteConfig = {
   },
   login: {
     label: "Login",
-    // TODO(client): confirm the LMS login path after NEXT_PUBLIC_LMS_URL
-    href: process.env.NEXT_PUBLIC_LMS_URL ?? "/",
+    href: process.env.NEXT_PUBLIC_LMS_URL || "http://localhost:3001/login",
   },
   whatsapp,
   decor: {

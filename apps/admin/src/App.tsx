@@ -11,12 +11,15 @@ import { Blogs } from './routes/Blogs';
 import { BlogEdit } from './routes/BlogEdit';
 import { Horoscopes } from './routes/Horoscopes';
 import { Consultations } from './routes/Consultations';
+import { ConsultationAvailability } from './routes/ConsultationAvailability';
+import { ConsultationBookingDetail } from './routes/ConsultationBookingDetail';
 import { LiveClasses } from './routes/LiveClasses';
 import { ScheduleLiveClass } from './routes/ScheduleLiveClass';
 import { Courses } from './routes/Courses';
 import { Payments } from './routes/Payments';
 import { Reports } from './routes/Reports';
 import { CmsEnquiries } from './routes/CmsEnquiries';
+import { Settings } from './routes/Settings';
 import { PlaceholderSection } from './routes/PlaceholderSection';
 
 export const App: React.FC = () => {
@@ -39,6 +42,9 @@ export const App: React.FC = () => {
             <Route path="/blogs/new" element={<BlogEdit />} />
             <Route path="/blogs/:id/edit" element={<BlogEdit />} />
             <Route path="/consultations" element={<Consultations />} />
+            <Route path="/consultations/availability" element={<ConsultationAvailability />} />
+            <Route path="/consultations/booking/:id" element={<ConsultationBookingDetail />} />
+            <Route path="/consultations/booking" element={<ConsultationBookingDetail />} />
             <Route path="/live-classes" element={<LiveClasses />} />
             <Route path="/live-classes/schedule" element={<ScheduleLiveClass />} />
             <Route path="/payments" element={<Payments />} />
@@ -83,16 +89,7 @@ export const App: React.FC = () => {
                 />
               }
             />
-            <Route
-              path="/settings"
-              element={
-                <PlaceholderSection
-                  title="Platform Settings"
-                  subtitle="Configure academy business details, GSTIN, renewal pricing, and integrations."
-                  badge="Row 10"
-                />
-              }
-            />
+            <Route path="/settings" element={<Settings />} />
             <Route path="/reports" element={<Reports />} />
             <Route path="/cms-enquiries" element={<CmsEnquiries />} />
           </Route>

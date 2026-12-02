@@ -59,6 +59,7 @@ export function BlogCard({ post, className, ...props }: BlogCardProps) {
               src={image}
               alt={title}
               fill
+              unoptimized={image.startsWith("data:") || image.startsWith("http")}
               sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 373px"
               className="object-cover object-center transition-transform duration-500 group-hover:scale-105"
             />

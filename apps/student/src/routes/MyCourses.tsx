@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Sidebar } from '../components/Sidebar';
 import { Header } from '../components/Header';
+import { StudentFooter } from '../components/StudentFooter';
 import { CourseService } from '../services/course.service';
 import { ProgressBar } from '../components/ProgressBar';
 import { Link } from 'react-router-dom';
@@ -19,9 +20,10 @@ export const MyCourses: React.FC = () => {
   }, []);
 
   return (
-    <div className="min-h-screen flex bg-[#0e081e]">
-      <Sidebar />
-      <div className="flex-1 flex flex-col min-w-0">
+    <div className="min-h-screen flex flex-col bg-[#0e081e]">
+      <div className="flex-1 flex min-w-0">
+        <Sidebar />
+        <div className="flex-1 flex flex-col min-w-0">
         <Header title="My Courses" />
 
         <main className="flex-1 p-8 space-y-6 max-w-6xl w-full">
@@ -72,7 +74,9 @@ export const MyCourses: React.FC = () => {
             </div>
           )}
         </main>
+        </div>
       </div>
+      <StudentFooter />
     </div>
   );
 };
