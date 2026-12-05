@@ -750,14 +750,19 @@ export const Consultations: React.FC = () => {
       setPrices(loadPricesFromStorage());
       fetchConsultationsFromDb();
     };
+    const onVis = () => {
+      if (document.visibilityState === 'visible') fetchConsultationsFromDb();
+    };
     window.addEventListener('focus', handleSync);
     window.addEventListener('storage', handleSync);
+    document.addEventListener('visibilitychange', onVis);
     const pollTimer = setInterval(() => {
       fetchConsultationsFromDb();
-    }, 10000);
+    }, 5000);
     return () => {
       window.removeEventListener('focus', handleSync);
       window.removeEventListener('storage', handleSync);
+      document.removeEventListener('visibilitychange', onVis);
       clearInterval(pollTimer);
     };
   }, []);

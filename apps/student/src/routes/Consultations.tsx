@@ -1337,20 +1337,23 @@ export const Consultations: React.FC = () => {
     showToast('Consultation declined.');
   };
 
-  const handleConfirmReschedule = async (e: React.FormEvent) => {
+  const handleConfirmReschedule = async (e: React.FormEvent, slotOverride?: string) => {
     e.preventDefault();
     const target = actionSession || nextSession;
     if (!target) return;
+    const chosenSlot = slotOverride || rescheduleSlot;
     const { weekday, day, month } = parseDateParts(rescheduleDate);
+    let savedTimeSlot = chosenSlot;
     try {
-      await apiFetch(`/consultations/${target.id}`, {
+      const updated = await apiFetch<any>(`/consultations/${target.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
           date: rescheduleDate,
-          timeSlot: rescheduleSlot,
+          timeSlot: chosenSlot,
           status: target.isConfirmed ? 'confirmed' : 'pending',
         }),
       });
+      if (updated?.timeSlot) savedTimeSlot = updated.timeSlot;
     } catch (err: any) {
       console.error('Failed to reschedule consultation in DB:', err);
       showToast(err?.message || 'Could not reschedule consultation. Please choose another slot.', 3500);
@@ -1364,7 +1367,7 @@ export const Consultations: React.FC = () => {
             day,
             month,
             isoDate: rescheduleDate,
-            timeRange: rescheduleSlot,
+            timeRange: savedTimeSlot,
             isCancelled: false,
           }
         : s;
@@ -1379,7 +1382,8 @@ export const Consultations: React.FC = () => {
     });
     setActionSession(null);
     setShowRescheduleModal(false);
-    showToast(`Session rescheduled to ${weekday} ${day} ${month}, ${rescheduleSlot}.`);
+    window.dispatchEvent(new Event('consultation-updated'));
+    showToast(`Session rescheduled to ${weekday} ${day} ${month}, ${savedTimeSlot}.`);
   };
 
   const handleConfirmCancel = async () => {
@@ -3286,7 +3290,7 @@ export const Consultations: React.FC = () => {
                 if (effectiveRescheduleSlot !== rescheduleSlot) {
                   setRescheduleSlot(effectiveRescheduleSlot);
                 }
-                handleConfirmReschedule(e);
+                handleConfirmReschedule(e, effectiveRescheduleSlot);
               }}
               className="mt-4 flex flex-col gap-3.5"
             >
