@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { AdminSidebar } from '../components/AdminSidebar';
 import { AdminHeader } from '../components/AdminHeader';
-import { INITIAL_STUDENTS, Student } from './Students';
+import { AdminService } from '../services/admin.service';
 import {
   User,
   Home,
@@ -19,26 +19,21 @@ export const StudentEdit: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
 
-  // Find student by ID or default to Priya Sharma (STU-1037)
-  const targetId = id || 'STU-1037';
-  const defaultStudent =
-    INITIAL_STUDENTS.find((s) => s.id === targetId) ||
-    INITIAL_STUDENTS.find((s) => s.id === 'STU-1037') ||
-    INITIAL_STUDENTS[0];
+  const targetId = id || '';
 
   // Form State
   const [formData, setFormData] = useState({
-    name: defaultStudent.name,
-    email: defaultStudent.email,
-    phone: defaultStudent.phone.replace(/[^0-9]/g, '') || '9886130000',
-    dob: defaultStudent.dob ? (defaultStudent.id === 'STU-1042' ? '1994-08-12' : '1992-03-14') : '1992-03-14',
-    gender: defaultStudent.gender || (defaultStudent.id === 'STU-1042' ? 'Male' : 'Female'),
-    occupation: defaultStudent.occupation || (defaultStudent.id === 'STU-1042' ? 'Senior UX Consultant' : 'Interior designer'),
-    language: defaultStudent.language || 'English',
-    street: defaultStudent.address ? defaultStudent.address.split(',')[0] + ', ' + (defaultStudent.address.split(',')[1] || '') : (defaultStudent.id === 'STU-1042' ? '18, 12th Main, HAL 2nd Stage' : '42, 5th Cross, Indiranagar'),
-    city: defaultStudent.city || 'Bengaluru',
-    state: defaultStudent.state || 'Karnataka',
-    pincode: defaultStudent.pincode || '560038',
+    name: '',
+    email: '',
+    phone: '',
+    dob: '',
+    gender: 'Female',
+    occupation: '',
+    language: 'English',
+    street: '',
+    city: '',
+    state: '',
+    pincode: '',
   });
 
   // Toggles State
@@ -47,32 +42,43 @@ export const StudentEdit: React.FC = () => {
   const [emailUpdates, setEmailUpdates] = useState(false);
 
   // Courses access list
-  const [courses, setCourses] = useState(() => {
-    if (defaultStudent.id === 'STU-1042') {
-      return [
-        {
-          id: 'c1',
-          title: 'Numerology Foundations',
-          progress: '12% complete',
-          accessUntil: '2027-10-28',
-        },
-      ];
-    }
-    return [
-      {
-        id: 'c1',
-        title: 'Numerology Foundations',
-        progress: '78% complete',
-        accessUntil: '2027-10-19',
-      },
-      {
-        id: 'c2',
-        title: 'Advanced Chart Reading & Remedies',
-        progress: '50% complete',
-        accessUntil: '2027-10-22',
-      },
-    ];
-  });
+  const [courses, setCourses] = useState<Array<{ id: string; title: string; progress: string; accessUntil: string }>>([]);
+
+  useEffect(() => {
+    if (!targetId) return;
+    let active = true;
+    AdminService.getStudentById(targetId)
+      .then((u: any) => {
+        if (!active || !u) return;
+        setFormData({
+          name: u.name || '',
+          email: u.email || '',
+          phone: (u.phone || '').replace(/[^0-9]/g, ''),
+          dob: u.dateOfBirth || '',
+          gender: u.gender || 'Female',
+          occupation: u.occupation || '',
+          language: u.language || 'English',
+          street: u.address || '',
+          city: u.city || '',
+          state: u.state || '',
+          pincode: u.pincode || '',
+        });
+        setAccountActive(!u.isBlocked);
+        const enrollments = u.enrollments || [];
+        setCourses(
+          enrollments.map((e: any) => ({
+            id: e.id,
+            title: e.course?.title || 'Enrolled Course',
+            progress: `${e.progressPct || 0}% complete`,
+            accessUntil: e.expiresAt ? new Date(e.expiresAt).toISOString().split('T')[0] : '',
+          }))
+        );
+      })
+      .catch((err: unknown) => console.error('Failed to load student for edit:', err));
+    return () => {
+      active = false;
+    };
+  }, [targetId]);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isSaved, setIsSaved] = useState(true);
@@ -407,7 +413,7 @@ export const StudentEdit: React.FC = () => {
 
                 <div className="flex items-center gap-4">
                   <span className="w-[76px] h-[76px] rounded-full bg-[#c9b4f0] text-[#3a2468] flex items-center justify-center font-serif text-[28px] shrink-0 shadow-[0_0_0_3px_#2a2058,0_0_0_4.5px_#fdd9a3] leading-none">
-                    {defaultStudent.avatar || formData.name.split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase() || 'PS'}
+                    {formData.name.split(' ').filter(Boolean).map((n) => n[0]).join('').slice(0, 2).toUpperCase() || 'ST'}
                   </span>
                   <div className="space-y-1.5">
                     <label className="inline-block">

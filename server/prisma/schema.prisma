@@ -121,10 +121,14 @@ model Order {
   id                String   @id @default(uuid())
   userId            String
   courseId          String?
+  title             String?
   amount            Float
   status            String   @default("pending") // pending | paid | failed
+  invoiceNo         String?
+  paymentMethod     String?
   razorpayOrderId   String?  @unique
   razorpayPaymentId String?
+  invoiceSnapshot   Json?
   createdAt         DateTime @default(now())
 
   user   User    @relation(fields: [userId], references: [id])
@@ -144,14 +148,40 @@ model Certificate {
 model Consultation {
   id             String   @id @default(uuid())
   userId         String
+  type           String   @default("Career & Life Path")
+  durationMins   Int      @default(45)
   date           String
   timeSlot       String
-  status         String   @default("confirmed") // pending | confirmed | completed | cancelled
+  format         String   @default("Google Meet video call")
+  language       String   @default("English")
+  bookingFor     String   @default("Myself")
+  studentName    String?
+  dob            String?
+  birthTime      String?
+  birthPlace     String?
+  partnerName    String?
+  partnerDob     String?
+  meetUrl        String?
+  amount         Float    @default(0)
+  receiptId      String?
+  paymentStatus   String   @default("paid")
+  paymentMethod   String?
+  invoiceSnapshot Json?
+  status          String   @default("pending") // pending | confirmed | completed | cancelled
   notes          String?
   summaryWritten String?
   createdAt      DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id])
+}
+
+model ConsultationSettings {
+  id             String   @id @default("default")
+  weeklyHours    Json?
+  blockedDates   Json?
+  bookingRules   Json?
+  categoryPrices Json?
+  updatedAt      DateTime @updatedAt
 }
 
 model ContactEnquiry {

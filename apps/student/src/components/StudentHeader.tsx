@@ -1,6 +1,32 @@
-import React, { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { apiFetch } from '../services/api';
+
+interface StudentNotification {
+  id: string;
+  title: string;
+  subtitle: string;
+  href: string;
+  unread: boolean;
+  slotStartMs?: number | null;
+}
+
+function parseNotifSlotStartMs(dateStr?: string, timeSlot?: string): number | null {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || !timeSlot) return null;
+  const startPart = (String(timeSlot).split(/[–-]/)[0] ?? '').trim();
+  const match = startPart.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (!match) return null;
+  let hours = Number(match[1]);
+  const mins = Number(match[2]);
+  const period = (match[3] ?? 'AM').toUpperCase();
+  if (period === 'PM' && hours !== 12) hours += 12;
+  if (period === 'AM' && hours === 12) hours = 0;
+  const hh = String(hours).padStart(2, '0');
+  const mm = String(mins).padStart(2, '0');
+  const ms = new Date(`${dateStr}T${hh}:${mm}:00+05:30`).getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
 
 interface StudentHeaderProps {
   title?: string;
@@ -16,11 +42,115 @@ export const StudentHeader: React.FC<StudentHeaderProps> = ({
   onSearchChange,
 }) => {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [avatarError, setAvatarError] = useState(false);
+  const [notifications, setNotifications] = useState<StudentNotification[]>([]);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [headerToast, setHeaderToast] = useState<string | null>(null);
+  const notifRef = useRef<HTMLDivElement>(null);
+
+  const showHeaderToast = (msg: string, duration = 1500) => {
+    setHeaderToast(msg);
+    setTimeout(() => {
+      setHeaderToast((prev) => (prev === msg ? null : prev));
+    }, duration);
+  };
 
   useEffect(() => {
     setAvatarError(false);
   }, [user?.avatarUrl]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowTick(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!user?.id) {
+      setNotifications([]);
+      return;
+    }
+    let cancelled = false;
+    const loadNotifs = () => {
+      apiFetch<any[]>('/consultations/my')
+        .then((rows) => {
+          if (cancelled || !Array.isArray(rows)) return;
+          const items: StudentNotification[] = [];
+          const now = Date.now();
+          for (const c of rows) {
+            if (c.status === 'cancelled' || c.status === 'expired') continue;
+            const slotStartMs = parseNotifSlotStartMs(c.date, c.timeSlot);
+            if (c.paymentStatus === 'pending') {
+              if (slotStartMs !== null && now >= slotStartMs) continue;
+              items.push({
+                id: `pay-${c.id}`,
+                title: 'Teejaswinni has booked a consultation for you',
+                subtitle: `${c.topic || c.type || 'Consultation'}${c.date ? ` · ${c.date}` : ''}${c.timeSlot ? ` · ${c.timeSlot}` : ''} — Review & pay`,
+                href: `/consultations?pay=${encodeURIComponent(c.id)}`,
+                unread: true,
+                slotStartMs,
+              });
+            } else if (c.status === 'completed' && !c.invoiceSnapshot?._meta?.rating?.stars) {
+              items.push({
+                id: `rate-${c.id}`,
+                title: 'Rate your completed consultation',
+                subtitle: `${c.topic || c.type || 'Consultation'}${c.date ? ` · ${c.date}` : ''} — Tap to rate out of 5 stars`,
+                href: `/consultations?rate=${encodeURIComponent(c.id)}`,
+                unread: true,
+              });
+            } else if (c.status === 'confirmed') {
+              items.push({
+                id: `conf-${c.id}`,
+                title: 'Consultation confirmed by Teejaswinni',
+                subtitle: `${c.topic || c.type || 'Consultation'}${c.date ? ` · ${c.date}` : ''}${c.timeSlot ? ` · ${c.timeSlot}` : ''}`,
+                href: '/consultations',
+                unread: false,
+              });
+            }
+          }
+          setNotifications(items);
+        })
+        .catch(() => {
+          // Ignore silent notification fetch errors
+        });
+    };
+    loadNotifs();
+    const poll = setInterval(loadNotifs, 10000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') loadNotifs();
+    };
+    window.addEventListener('focus', loadNotifs);
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('consultation-updated', loadNotifs);
+    return () => {
+      cancelled = true;
+      clearInterval(poll);
+      window.removeEventListener('focus', loadNotifs);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('consultation-updated', loadNotifs);
+    };
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [notifOpen]);
+
+  const visibleNotifications = notifications.filter((n) => {
+    if (n.id.startsWith('pay-') && n.slotStartMs !== null && n.slotStartMs !== undefined) {
+      return nowTick < n.slotStartMs;
+    }
+    return true;
+  });
+
+  const unreadCount = visibleNotifications.filter((n) => n.unread).length;
 
   const initials = user?.fullName
     ? user.fullName
@@ -32,6 +162,7 @@ export const StudentHeader: React.FC<StudentHeaderProps> = ({
     : 'PS';
 
   return (
+    <>
     <header
       className="bg-white border border-[#efe4d2] rounded-[clamp(18px,13px_+_1.18vw,30px)] shadow-[0_6px_24px_rgba(90,60,120,0.05)] pl-[clamp(12px,7.8px_+_0.98vw,22px)] pr-[clamp(8px,7.5px_+_0.1vw,10px)] py-[clamp(6px,5.1px_+_0.2vw,8px)] flex flex-wrap items-center justify-between gap-x-[clamp(8px,5.5px_+_0.59vw,14px)] gap-y-[8px] w-full"
       style={{ fontFamily: 'Lato, "Segoe UI", system-ui, sans-serif' }}
@@ -86,7 +217,7 @@ export const StudentHeader: React.FC<StudentHeaderProps> = ({
         {/* Favorites Heart Icon */}
         <button
           type="button"
-          onClick={() => alert('No favorites saved yet')}
+          onClick={() => showHeaderToast('No favorites saved yet')}
           className="w-[clamp(32px,30.3px_+_0.4vw,36px)] h-[clamp(32px,30.3px_+_0.4vw,36px)] rounded-full bg-white border border-[#efe4d2] text-[#3d2352] hover:bg-[#faf5ec] flex items-center justify-center transition-colors cursor-pointer shrink-0"
           title="Favorites"
         >
@@ -108,7 +239,7 @@ export const StudentHeader: React.FC<StudentHeaderProps> = ({
         {/* Cart / Shopping Bag Icon */}
         <button
           type="button"
-          onClick={() => alert('Your cart is empty')}
+          onClick={() => showHeaderToast('Your cart is empty')}
           className="w-[clamp(32px,30.3px_+_0.4vw,36px)] h-[clamp(32px,30.3px_+_0.4vw,36px)] rounded-full bg-white border border-[#efe4d2] text-[#3d2352] hover:bg-[#faf5ec] flex items-center justify-center transition-colors cursor-pointer shrink-0"
           title="Cart"
         >
@@ -129,11 +260,11 @@ export const StudentHeader: React.FC<StudentHeaderProps> = ({
           </svg>
         </button>
 
-        {/* Notification Bell with Badge "2" */}
-        <div className="relative shrink-0">
+        {/* Notification Bell with Real Notifications */}
+        <div className="relative shrink-0" ref={notifRef}>
           <button
             type="button"
-            onClick={() => alert('Announcement: Welcome to the academy!')}
+            onClick={() => setNotifOpen((prev) => !prev)}
             className="w-[clamp(32px,30.3px_+_0.4vw,36px)] h-[clamp(32px,30.3px_+_0.4vw,36px)] rounded-full bg-white border border-[#efe4d2] text-[#3d2352] hover:bg-[#faf5ec] flex items-center justify-center transition-colors cursor-pointer"
             title="Notifications"
           >
@@ -152,9 +283,57 @@ export const StudentHeader: React.FC<StudentHeaderProps> = ({
               <path d="M10 20a2 2 0 0 0 4 0" />
             </svg>
           </button>
-          <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#e5484d] text-white text-[10px] font-bold flex items-center justify-center leading-none shadow-xs">
-            2
-          </span>
+          {unreadCount > 0 && (
+            <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#e5484d] text-white text-[10px] font-bold flex items-center justify-center leading-none shadow-xs">
+              {unreadCount}
+            </span>
+          )}
+
+          {notifOpen && (
+            <div className="absolute right-0 mt-2 w-[310px] sm:w-[340px] bg-white border border-[#efe4d2] rounded-2xl shadow-[0_14px_34px_rgba(61,35,82,0.12)] z-50 overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#f3eadc] flex items-center justify-between">
+                <span className="text-[13px] font-bold text-[#3a2468]">Notifications</span>
+                {unreadCount > 0 && (
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#f5eefc] text-[#6d45b5]">
+                    {unreadCount} action{unreadCount === 1 ? '' : 's'}
+                  </span>
+                )}
+              </div>
+              <div className="max-h-[300px] overflow-y-auto divide-y divide-[#f7f0e4]">
+                {visibleNotifications.length === 0 ? (
+                  <div className="px-4 py-6 text-center text-[12px] text-[#847292]">
+                    No new notifications
+                  </div>
+                ) : (
+                  visibleNotifications.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setNotifOpen(false);
+                        navigate(item.href);
+                      }}
+                      className="w-full text-left px-4 py-3 hover:bg-[#fcf8f1] transition-colors flex items-start gap-2.5 cursor-pointer"
+                    >
+                      <span
+                        className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${
+                          item.unread ? 'bg-[#e5484d]' : 'bg-[#2a9d6a]'
+                        }`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[12.5px] font-semibold text-[#3a2468] leading-snug">
+                          {item.title}
+                        </div>
+                        <div className="text-[11.5px] text-[#756286] mt-0.5 leading-snug">
+                          {item.subtitle}
+                        </div>
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Profile Avatar Pill: Gold-ringed circle with uploaded/Google photo or student initials */}
@@ -181,5 +360,15 @@ export const StudentHeader: React.FC<StudentHeaderProps> = ({
         </div>
       </div>
     </header>
+    {headerToast && (
+      <div
+        role="status"
+        aria-live="polite"
+        className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[120] px-5 py-2.5 rounded-full bg-[#22133d]/90 text-white text-[13.5px] font-bold shadow-lg backdrop-blur-xs pointer-events-none max-w-[calc(100vw-32px)] text-center"
+      >
+        {headerToast}
+      </div>
+    )}
+    </>
   );
 };

@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { AdminSidebar } from '../components/AdminSidebar';
 import { useSidebar } from '../context/SidebarContext';
+import { AdminService } from '../services/admin.service';
 import {
   DayAvailability,
   BlockedDateRange,
@@ -152,31 +153,107 @@ export const ConsultationAvailability: React.FC = () => {
     setIsDirty(true);
   };
 
-  // Handler: update a time range
+  // Helper: check if [fromMin, toMin] overlaps any other range in the same day
+  const hasOverlapWithOthers = (
+    ranges: DayAvailability['ranges'],
+    ignoreIdx: number,
+    fromMin: number,
+    toMin: number
+  ) =>
+    ranges.some((r, idx) => {
+      if (idx === ignoreIdx) return false;
+      const rStart = timeToMinutes(r.from);
+      const rEnd = timeToMinutes(r.to);
+      return fromMin < rEnd && toMin > rStart;
+    });
+
+  // Handler: update a time range (prevents invalid or overlapping ranges)
   const handleUpdateRange = (dayIndex: number, rangeIndex: number, field: 'from' | 'to', val: string) => {
+    const targetDay = weeklyHours[dayIndex];
+    const currentRange = targetDay.ranges[rangeIndex];
+    const nextFrom = field === 'from' ? val : currentRange.from;
+    let nextTo = field === 'to' ? val : currentRange.to;
+
+    const fromMin = timeToMinutes(nextFrom);
+    let toMin = timeToMinutes(nextTo);
+
+    if (field === 'from' && toMin <= fromMin) {
+      const nextValidTo = TIME_OPTIONS.find((opt) => {
+        const optMin = timeToMinutes(opt);
+        return optMin > fromMin && !hasOverlapWithOthers(targetDay.ranges, rangeIndex, fromMin, optMin);
+      });
+      if (!nextValidTo) {
+        showToast('No valid non-overlapping end time available after this start time.');
+        return;
+      }
+      nextTo = nextValidTo;
+      toMin = timeToMinutes(nextTo);
+    }
+
+    if (toMin <= fromMin) {
+      showToast('End time must be after start time.');
+      return;
+    }
+
+    if (hasOverlapWithOthers(targetDay.ranges, rangeIndex, fromMin, toMin)) {
+      showToast('Time ranges on the same day cannot overlap.');
+      return;
+    }
+
     setWeeklyHours((prev) => {
       const updated = [...prev];
-      const targetDay = { ...updated[dayIndex] };
-      const updatedRanges = [...targetDay.ranges];
+      const dayCopy = { ...updated[dayIndex] };
+      const updatedRanges = [...dayCopy.ranges];
       updatedRanges[rangeIndex] = {
         ...updatedRanges[rangeIndex],
-        [field]: val,
+        from: nextFrom,
+        to: nextTo,
       };
-      targetDay.ranges = updatedRanges;
-      updated[dayIndex] = targetDay;
+      dayCopy.ranges = updatedRanges;
+      updated[dayIndex] = dayCopy;
       return updated;
     });
     setIsDirty(true);
   };
 
-  // Handler: add another time range to a day
+  // Handler: add another non-overlapping time range to a day
   const handleAddRange = (dayIndex: number) => {
+    const targetDay = weeklyHours[dayIndex];
+    let pickedFrom = '';
+    let pickedTo = '';
+
+    for (let i = 0; i < TIME_OPTIONS.length - 1; i++) {
+      const candidateFrom = TIME_OPTIONS[i];
+      const fromMin = timeToMinutes(candidateFrom);
+      const isStartInsideExisting = targetDay.ranges.some((r) => {
+        const rStart = timeToMinutes(r.from);
+        const rEnd = timeToMinutes(r.to);
+        return fromMin >= rStart && fromMin < rEnd;
+      });
+      if (isStartInsideExisting) continue;
+
+      const candidateTo = TIME_OPTIONS.find((opt) => {
+        const toMin = timeToMinutes(opt);
+        return toMin > fromMin && !hasOverlapWithOthers(targetDay.ranges, -1, fromMin, toMin);
+      });
+      if (candidateTo) {
+        pickedFrom = candidateFrom;
+        pickedTo = candidateTo;
+        break;
+      }
+    }
+
+    if (!pickedFrom || !pickedTo) {
+      showToast(`No non-overlapping time slots left for ${targetDay.day}.`);
+      return;
+    }
+
     setWeeklyHours((prev) => {
       const updated = [...prev];
-      const targetDay = { ...updated[dayIndex] };
-      const newId = `${targetDay.day.toLowerCase()}-${Date.now()}`;
-      targetDay.ranges = [...targetDay.ranges, { id: newId, from: '3:00 PM', to: '7:30 PM' }];
-      updated[dayIndex] = targetDay;
+      const dayCopy = { ...updated[dayIndex] };
+      const newId = `${dayCopy.day.toLowerCase()}-${Date.now()}`;
+      dayCopy.ranges = [...dayCopy.ranges, { id: newId, from: pickedFrom, to: pickedTo }];
+      updated[dayIndex] = dayCopy;
       return updated;
     });
     setIsDirty(true);
@@ -253,18 +330,26 @@ export const ConsultationAvailability: React.FC = () => {
       to: newToDate || newFromDate,
     };
 
-    setBlockedDates((prev) => [...prev, newBlock]);
+    const nextBlocks = [...blockedDates, newBlock];
+    setBlockedDates(nextBlocks);
     setNewReason('');
     setNewFromDate('');
     setNewToDate('');
-    setIsDirty(true);
-    showToast(`Blocked dates for "${newBlock.reason}"!`);
+    saveAvailabilityToStorage({ weeklyHours, blockedDates: nextBlocks, bookingRules, consultationTypes });
+    AdminService.saveConsultationSettings({ blockedDates: nextBlocks }).catch((err) =>
+      console.error('Failed to persist blocked dates to DB:', err)
+    );
+    showToast(`Blocked dates for "${newBlock.reason}" saved!`);
   };
 
   // Handler: remove blocked date
   const handleRemoveBlockedDate = (id: string, reason: string) => {
-    setBlockedDates((prev) => prev.filter((b) => b.id !== id));
-    setIsDirty(true);
+    const nextBlocks = blockedDates.filter((b) => b.id !== id);
+    setBlockedDates(nextBlocks);
+    saveAvailabilityToStorage({ weeklyHours, blockedDates: nextBlocks, bookingRules, consultationTypes });
+    AdminService.saveConsultationSettings({ blockedDates: nextBlocks }).catch((err) =>
+      console.error('Failed to persist blocked dates removal to DB:', err)
+    );
     showToast(`Removed blocked dates for "${reason}".`);
   };
 
@@ -280,7 +365,44 @@ export const ConsultationAvailability: React.FC = () => {
     setIsDirty(true);
   };
 
-  // Save all settings to storage
+  // Load availability & prices from PostgreSQL on mount
+  useEffect(() => {
+    let active = true;
+    AdminService.getConsultationSettings()
+      .then((dbSettings) => {
+        if (!active || !dbSettings) return;
+        if (Array.isArray(dbSettings.weeklyHours)) setWeeklyHours(dbSettings.weeklyHours);
+        if (Array.isArray(dbSettings.blockedDates)) setBlockedDates(dbSettings.blockedDates);
+        if (dbSettings.bookingRules && typeof dbSettings.bookingRules === 'object') {
+          setBookingRules(dbSettings.bookingRules);
+        }
+        if (Array.isArray(dbSettings.categoryPrices) && dbSettings.categoryPrices.length > 0) {
+          setConsultationTypes((prev) =>
+            prev.map((baseItem) => {
+              const found = dbSettings.categoryPrices.find(
+                (p: any) =>
+                  p.id === baseItem.id ||
+                  String(p.category || '').toLowerCase() === baseItem.category.toLowerCase()
+              );
+              if (!found) return baseItem;
+              return {
+                ...baseItem,
+                price: Number(found.price ?? baseItem.price),
+                lengthMin: Number(found.lengthMin ?? found.durationMin ?? baseItem.lengthMin),
+                onWebsite: found.onWebsite ?? found.active ?? baseItem.onWebsite,
+                description: found.description ?? baseItem.description,
+              };
+            })
+          );
+        }
+      })
+      .catch((err) => console.error('Failed to load consultation settings from DB:', err));
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Save all settings to PostgreSQL + local storage
   const handleSaveAll = () => {
     const payload = {
       weeklyHours,
@@ -301,9 +423,64 @@ export const ConsultationAvailability: React.FC = () => {
     }));
     savePricesToStorage(syncPrices);
 
+    AdminService.saveConsultationSettings({
+      weeklyHours,
+      blockedDates,
+      bookingRules,
+      categoryPrices: consultationTypes,
+    }).catch((err) => console.error('Failed to save consultation settings to DB:', err));
+
     setIsDirty(false);
-    showToast('All availability schedule, booking rules, and consultation prices saved successfully!');
+    showToast('All availability schedule, booking rules, and consultation prices saved to database!');
   };
+
+  const nextOpenSlotPreview = useMemo(() => {
+    const now = new Date();
+    const noticeMatch = String(bookingRules.minimumNotice || '').match(/(\d+)/);
+    const noticeHours = noticeMatch ? parseInt(noticeMatch[1], 10) : 0;
+    const earliestMs = now.getTime() + noticeHours * 3600 * 1000;
+
+    const advMatch = String(bookingRules.clientsCanBookUpTo || '').match(/(\d+)/);
+    const advVal = advMatch ? parseInt(advMatch[1], 10) : 30;
+    const maxDays = String(bookingRules.clientsCanBookUpTo || '').toLowerCase().includes('week')
+      ? advVal * 7
+      : String(bookingRules.clientsCanBookUpTo || '').toLowerCase().includes('month')
+      ? advVal * 30
+      : 60;
+
+    const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    for (let offset = 0; offset <= Math.min(maxDays, 90); offset++) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const isBlocked = blockedDates.some((b) => iso >= b.from && iso <= b.to);
+      if (isBlocked) continue;
+
+      const dayAvail = weeklyHours.find((w) => w.day === DAY_NAMES[d.getDay()]);
+      if (!dayAvail || !dayAvail.enabled || dayAvail.ranges.length === 0) continue;
+
+      const sortedRanges = [...dayAvail.ranges].sort((a, b) => timeToMinutes(a.from) - timeToMinutes(b.from));
+      for (const r of sortedRanges) {
+        const sMin = timeToMinutes(r.from);
+        const eMin = timeToMinutes(r.to);
+        for (let m = sMin; m + 30 <= eMin; m += 15) {
+          const slotMs = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(m / 60), m % 60).getTime();
+          if (slotMs >= earliestMs) {
+            let h = Math.floor(m / 60) % 24;
+            const min = m % 60;
+            const period = h >= 12 ? 'PM' : 'AM';
+            if (h === 0) h = 12;
+            else if (h > 12) h -= 12;
+            const timeLabel = `${h}:${String(min).padStart(2, '0')} ${period}`;
+            return `${SHORT_DAYS[d.getDay()]} ${d.getDate()} ${SHORT_MONTHS[d.getMonth()]}, ${timeLabel}`;
+          }
+        }
+      }
+    }
+    return 'No open slots';
+  }, [weeklyHours, blockedDates, bookingRules.minimumNotice, bookingRules.clientsCanBookUpTo]);
 
   // Discard all unsaved changes
   const handleDiscard = () => {
@@ -490,11 +667,23 @@ export const ConsultationAvailability: React.FC = () => {
                                 }
                                 className="appearance-none bg-white/[0.08] hover:bg-white/[0.14] text-[#f3eefb] px-3 pr-7 py-1.5 rounded-lg border border-white/15 focus:outline-none focus:border-[#fdd9a3] cursor-pointer"
                               >
-                                {TIME_OPTIONS.map((opt) => (
-                                  <option key={`from-${opt}`} value={opt} className="bg-[#241748]">
-                                    {opt}
-                                  </option>
-                                ))}
+                                {TIME_OPTIONS.map((opt) => {
+                                  const optMin = timeToMinutes(opt);
+                                  const isBlockedFrom = dayItem.ranges.some((r, idx) => {
+                                    if (idx === rangeIdx) return false;
+                                    return optMin >= timeToMinutes(r.from) && optMin < timeToMinutes(r.to);
+                                  });
+                                  return (
+                                    <option
+                                      key={`from-${opt}`}
+                                      value={opt}
+                                      disabled={isBlockedFrom}
+                                      className="bg-[#241748] disabled:text-white/30"
+                                    >
+                                      {opt}
+                                    </option>
+                                  );
+                                })}
                               </select>
                               <ChevronDown className="w-3.5 h-3.5 text-[#b9addb] absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
                             </div>
@@ -510,11 +699,23 @@ export const ConsultationAvailability: React.FC = () => {
                                 }
                                 className="appearance-none bg-white/[0.08] hover:bg-white/[0.14] text-[#f3eefb] px-3 pr-7 py-1.5 rounded-lg border border-white/15 focus:outline-none focus:border-[#fdd9a3] cursor-pointer"
                               >
-                                {TIME_OPTIONS.map((opt) => (
-                                  <option key={`to-${opt}`} value={opt} className="bg-[#241748]">
-                                    {opt}
-                                  </option>
-                                ))}
+                                {TIME_OPTIONS.map((opt) => {
+                                  const optMin = timeToMinutes(opt);
+                                  const fromMin = timeToMinutes(range.from);
+                                  const isBlockedTo =
+                                    optMin <= fromMin ||
+                                    hasOverlapWithOthers(dayItem.ranges, rangeIdx, fromMin, optMin);
+                                  return (
+                                    <option
+                                      key={`to-${opt}`}
+                                      value={opt}
+                                      disabled={isBlockedTo}
+                                      className="bg-[#241748] disabled:text-white/30"
+                                    >
+                                      {opt}
+                                    </option>
+                                  );
+                                })}
                               </select>
                               <ChevronDown className="w-3.5 h-3.5 text-[#b9addb] absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
                             </div>
@@ -1001,7 +1202,7 @@ export const ConsultationAvailability: React.FC = () => {
                     <span>Next open slot:</span>
                   </div>
                   <span className="font-semibold text-white truncate text-right">
-                    Fri 30 Oct, 10:00 AM{' '}
+                    {nextOpenSlotPreview}{' '}
                     <span className="text-[#fdd9a3]/90 text-[11px]">
                       {bookingRules.confirmationMode === 'auto' ? '(instant)' : '(on request)'}
                     </span>

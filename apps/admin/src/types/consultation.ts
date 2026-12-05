@@ -28,6 +28,8 @@ export interface ConsultationRequest {
   fee: string;
   paymentStatus: 'paid' | 'pending';
   timeSlot: string; // e.g. "Sat 31 Oct · 4:00 PM"
+  fullDate?: string; // YYYY-MM-DD
+  duration?: string;
   question: string;
   phone?: string;
   email?: string;

@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { LiveClassesService } from './liveClasses.service';
 import { authenticate } from '../../middleware/authenticate';
+import { authorize } from '../../middleware/authorize';
 
 const router = Router();
 
@@ -25,7 +26,7 @@ router.get('/student', authenticate, async (req: Request, res: Response) => {
 });
 
 // POST /api/v1/live-classes (Schedule new class)
-router.post('/', async (req: Request, res: Response) => {
+router.post('/', authenticate, authorize('admin'), async (req: Request, res: Response) => {
   try {
     const result = await LiveClassesService.scheduleClass(req.body);
     res.status(201).json({
@@ -40,7 +41,7 @@ router.post('/', async (req: Request, res: Response) => {
 });
 
 // PATCH /api/v1/live-classes/:id/status (Start / End class)
-router.patch('/:id/status', async (req: Request, res: Response) => {
+router.patch('/:id/status', authenticate, authorize('admin'), async (req: Request, res: Response) => {
   try {
     const classId = req.params.id as string;
     const { status } = req.body as { status: 'upcoming' | 'live' | 'past' };
@@ -78,7 +79,7 @@ router.post('/:id/question', authenticate, async (req: Request, res: Response) =
 });
 
 // POST /api/v1/live-classes/:id/send-reminder (Trigger manual reminder)
-router.post('/:id/send-reminder', async (req: Request, res: Response) => {
+router.post('/:id/send-reminder', authenticate, authorize('admin'), async (req: Request, res: Response) => {
   try {
     const classId = req.params.id as string;
     const result = await LiveClassesService.sendManualReminder(classId);
@@ -93,7 +94,7 @@ router.post('/:id/send-reminder', async (req: Request, res: Response) => {
 });
 
 // POST /api/v1/live-classes/:id/feedback (Submit one-tap feedback)
-router.post('/:id/feedback', (req: Request, res: Response) => {
+router.post('/:id/feedback', authenticate, (req: Request, res: Response) => {
   try {
     const classId = req.params.id as string;
     const { rating, studentPhone, studentEmail, studentName, feedbackText } = req.body;
@@ -116,7 +117,7 @@ router.post('/:id/feedback', (req: Request, res: Response) => {
 });
 
 // POST /api/v1/live-classes/:id/recording (Upload recording, thumbnail, module)
-router.post('/:id/recording', async (req: Request, res: Response) => {
+router.post('/:id/recording', authenticate, authorize('admin'), async (req: Request, res: Response) => {
   try {
     const classId = req.params.id as string;
     const result = await LiveClassesService.uploadRecording(classId, req.body);
@@ -132,7 +133,7 @@ router.post('/:id/recording', async (req: Request, res: Response) => {
 });
 
 // DELETE /api/v1/live-classes/:id
-router.delete('/:id', async (req: Request, res: Response) => {
+router.delete('/:id', authenticate, authorize('admin'), async (req: Request, res: Response) => {
   try {
     const classId = req.params.id as string;
     const success = await LiveClassesService.deleteClass(classId);

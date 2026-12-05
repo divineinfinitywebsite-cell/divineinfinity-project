@@ -3,6 +3,13 @@ import { StudentSidebar } from '../components/StudentSidebar';
 import { StudentHeader } from '../components/StudentHeader';
 import { StudentFooter } from '../components/StudentFooter';
 import { useAuth } from '../hooks/useAuth';
+import { apiFetch } from '../services/api';
+import {
+  printTaxInvoice,
+  computeTaxBreakdown,
+  numberToWordsInr,
+  formatInrExact,
+} from '../utils/invoice';
 
 interface CourseAccessItem {
   id: string;
@@ -19,8 +26,9 @@ interface PaymentRecord {
   method: string;
   amount: number;
   amountDisplay: string;
-  status: 'Paid';
+  status: 'Paid' | 'Pending' | 'Failed' | 'Refund Initiated' | 'Refunded';
   sacCode: string;
+  invoiceSnapshot?: any;
 }
 
 interface BillingDetailsState {
@@ -28,57 +36,6 @@ interface BillingDetailsState {
   address: string;
   gstin: string;
 }
-
-const COURSE_ACCESS_LIST: CourseAccessItem[] = [
-  {
-    id: 'nf-101',
-    title: 'Numerology Foundations',
-    accessUntil: '19 Oct 2027',
-    progressPercent: 3,
-  },
-  {
-    id: 'acr-102',
-    title: 'Advanced Chart Reading & Remedies',
-    accessUntil: '22 Oct 2027',
-    progressPercent: 2,
-  },
-];
-
-const PAYMENT_RECORDS: PaymentRecord[] = [
-  {
-    id: 'pay-1',
-    date: '22 Oct 2026',
-    title: 'Advanced Chart Reading & Remedies',
-    invoiceNo: 'INV-2041',
-    method: 'UPI',
-    amount: 24999,
-    amountDisplay: '₹24,999',
-    status: 'Paid',
-    sacCode: '999293',
-  },
-  {
-    id: 'pay-2',
-    date: '19 Oct 2026',
-    title: 'Numerology Foundations',
-    invoiceNo: 'INV-2017',
-    method: 'Visa ••8812',
-    amount: 14999,
-    amountDisplay: '₹14,999',
-    status: 'Paid',
-    sacCode: '999293',
-  },
-  {
-    id: 'pay-3',
-    date: '02 Oct 2026',
-    title: 'Career Consultation',
-    invoiceNo: 'INV-1988',
-    method: 'UPI',
-    amount: 2499,
-    amountDisplay: '₹2,499',
-    status: 'Paid',
-    sacCode: '999799',
-  },
-];
 
 function formatInr(amount: number): string {
   return `₹${amount.toLocaleString('en-IN')}`;
@@ -90,6 +47,132 @@ export const Payments: React.FC = () => {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [paymentRecords, setPaymentRecords] = useState<PaymentRecord[]>([]);
+  const [courseAccessList, setCourseAccessList] = useState<CourseAccessItem[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    const fetchMyOrders = async () => {
+      try {
+        const [orders, consultations] = await Promise.all([
+          apiFetch<any[]>('/payments/my-orders').catch(() => []),
+          apiFetch<any[]>('/consultations/my').catch(() => []),
+        ]);
+        if (!active) return;
+
+        const mapStatus = (raw: unknown): PaymentRecord['status'] => {
+          const s = String(raw || '').toLowerCase();
+          if (s === 'refund_initiated') return 'Refund Initiated';
+          if (s === 'refunded') return 'Refunded';
+          if (s === 'failed') return 'Failed';
+          if (s === 'pending' || s === 'created') return 'Pending';
+          return 'Paid';
+        };
+
+        const consultationReceiptIds = new Set(
+          (Array.isArray(consultations) ? consultations : [])
+            .map((c: any) => String(c.receiptId || '').trim())
+            .filter(Boolean)
+        );
+
+        const mappedOrders: PaymentRecord[] = (Array.isArray(orders) ? orders : [])
+          .filter((o) => {
+            if (o.courseId) return true;
+            const payId = String(o.razorpayPaymentId || o.gatewayPaymentId || '').trim();
+            if (payId && consultationReceiptIds.has(payId)) return false;
+            if (String(o.title || o.course?.title || '').toLowerCase().includes('consultation')) return false;
+            return true;
+          })
+          .map((o) => {
+          const dt = new Date(o.createdAt || Date.now());
+          const dateStr = dt.toLocaleDateString('en-GB', {
+            day: 'numeric',
+            month: 'short',
+            year: 'numeric',
+          });
+          const status = mapStatus(o.status);
+          const snap = o.invoiceSnapshot || null;
+          const amt = Number(snap?.amount ?? o.amount ?? 0);
+          return {
+            id: o.id,
+            date: snap?.dateFormatted || dateStr,
+            title: snap?.forTitle || o.title || o.course?.title || 'Numerology Service',
+            invoiceNo:
+              status === 'Paid'
+                ? snap?.invoiceNo || o.invoiceNo || `INV-${String(o.id).slice(-6).toUpperCase()}`
+                : 'Unavailable',
+            method: snap?.paymentMethod || o.paymentMethod || 'Razorpay',
+            amount: amt,
+            amountDisplay: formatInr(amt),
+            status,
+            sacCode: snap?.sacCode || '999293',
+            invoiceSnapshot: snap,
+          };
+        });
+
+        const mappedConsultations: PaymentRecord[] = (Array.isArray(consultations) ? consultations : [])
+          .filter((c) => {
+            if (String(c.paymentStatus || '').toLowerCase() !== 'pending') return true;
+            // Show pending only if a Razorpay attempt/transaction exists; hide unattempted admin-booked pending slots
+            return Boolean(c.receiptId) || String(c.paymentMethod || '').toLowerCase() === 'razorpay';
+          })
+          .map((c) => {
+          const dt = new Date(c.createdAt || c.date || Date.now());
+          const dateStr = dt.toLocaleDateString('en-GB', {
+            day: 'numeric',
+            month: 'short',
+            year: 'numeric',
+          });
+          const status = mapStatus(c.paymentStatus || 'paid');
+          const snap = c.invoiceSnapshot || null;
+          const amt = Number(snap?.amount ?? c.amount ?? 0);
+          return {
+            id: c.id,
+            date: snap?.dateFormatted || dateStr,
+            title: snap?.forTitle || c.type || c.topic || 'Numerology Consultation',
+            invoiceNo:
+              status === 'Paid'
+                ? snap?.invoiceNo || c.receiptId || `INV-${String(c.id).slice(-6).toUpperCase()}`
+                : 'Unavailable',
+            method: snap?.paymentMethod || c.paymentMethod || (status === 'Pending' ? 'Awaiting payment' : 'Razorpay'),
+            amount: amt,
+            amountDisplay: formatInr(amt),
+            status,
+            sacCode: snap?.sacCode || '999293',
+            invoiceSnapshot: snap,
+          };
+        });
+
+        setPaymentRecords([...mappedOrders, ...mappedConsultations]);
+
+        const paidCourseOrders = (Array.isArray(orders) ? orders : []).filter(
+          (o) => (o.status === 'paid' || o.status === 'completed') && Boolean(o.courseId || o.course)
+        );
+        setCourseAccessList(
+          paidCourseOrders.map((o) => {
+            const expiry = new Date(o.createdAt || Date.now());
+            expiry.setFullYear(expiry.getFullYear() + 1);
+            return {
+              id: o.courseId || o.id,
+              title: o.course?.title || o.title || 'Enrolled Course',
+              accessUntil: expiry.toLocaleDateString('en-GB', {
+                day: 'numeric',
+                month: 'short',
+                year: 'numeric',
+              }),
+              progressPercent: 0,
+            };
+          })
+        );
+      } catch (err) {
+        console.error('Failed to load student orders:', err);
+      }
+    };
+    fetchMyOrders();
+    return () => {
+      active = false;
+    };
+  }, [user?.email]);
 
   const [billing, setBilling] = useState<BillingDetailsState>(() => {
     try {
@@ -143,11 +226,11 @@ export const Payments: React.FC = () => {
     };
   }, [searchQuery]);
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, duration = 1500) => {
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
-    }, 3500);
+    }, duration);
   };
 
   const handleSaveBilling = (e: React.FormEvent) => {
@@ -170,7 +253,12 @@ export const Payments: React.FC = () => {
   };
 
   const handleDownloadAll = () => {
-    showToast('Preparing your 3 invoices (INV-2041, INV-2017, INV-1988)…');
+    const paidInvoices = paymentRecords.filter((r) => r.status === 'Paid');
+    if (paidInvoices.length === 0) {
+      showToast('No paid invoices available to download yet.');
+      return;
+    }
+    showToast(`Preparing your ${paidInvoices.length} paid invoice(s)…`);
     window.print();
   };
 
@@ -181,7 +269,14 @@ export const Payments: React.FC = () => {
     showToast('Your payment inquiry has been sent. We’ll reply within 24 hours.');
   };
 
-  const filteredPayments = PAYMENT_RECORDS.filter((row) => {
+  const totalPaidAmount = paymentRecords
+    .filter((r) => r.status === 'Paid' || r.status === 'Refund Initiated')
+    .reduce((sum, r) => sum + r.amount, 0);
+  const refundedRecords = paymentRecords.filter((r) => r.status === 'Refunded');
+  const refundInitiatedRecords = paymentRecords.filter((r) => r.status === 'Refund Initiated');
+  const totalRefundedAmount = refundedRecords.reduce((sum, r) => sum + r.amount, 0);
+
+  const filteredPayments = paymentRecords.filter((row) => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -215,15 +310,12 @@ export const Payments: React.FC = () => {
           />
 
           {toastMessage && (
-            <div className="rounded-[14px] bg-[#e7f6ec] border border-[#1f7a45]/20 text-[#1f7a45] px-4 py-2.5 text-[14px] font-bold flex items-center justify-between gap-3">
-              <span>{toastMessage}</span>
-              <button
-                type="button"
-                onClick={() => setToastMessage(null)}
-                className="bg-transparent border-0 text-[#1f7a45] font-bold cursor-pointer p-0 shrink-0"
-              >
-                ✕
-              </button>
+            <div
+              role="status"
+              aria-live="polite"
+              className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[120] px-5 py-2.5 rounded-full bg-[#22133d]/90 text-white text-[13.5px] font-bold shadow-lg backdrop-blur-xs pointer-events-none max-w-[calc(100vw-32px)] text-center"
+            >
+              {toastMessage}
             </div>
           )}
 
@@ -249,7 +341,12 @@ export const Payments: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,280px),1fr))] gap-[12px]">
-              {COURSE_ACCESS_LIST.map((course) => (
+              {courseAccessList.length === 0 ? (
+                <p className="text-[13.5px] text-[#8a7e96] py-3 m-0">
+                  No active course purchases yet.
+                </p>
+              ) : (
+                courseAccessList.map((course) => (
                 <div
                   key={course.id}
                   className="bg-[#faf5ec] rounded-[14px] py-[12px] px-[14px] flex items-center gap-[12px]"
@@ -286,7 +383,8 @@ export const Payments: React.FC = () => {
                     </span>
                   </span>
                 </div>
-              ))}
+              ))
+              )}
             </div>
 
             <div className="flex items-center gap-[8px] text-[13px] leading-[15.2px] text-[#5d4d6e]">
@@ -334,10 +432,10 @@ export const Payments: React.FC = () => {
                   TOTAL PAID
                 </p>
                 <p className="text-[clamp(20px,18.3px_+_0.4vw,24px)] font-black leading-[1.35] text-[#3d2352] mt-[2px] mb-0">
-                  ₹42,497
+                  {formatInr(totalPaidAmount)}
                 </p>
                 <p className="text-[12.5px] text-[#8a7e96] mt-[1px] mb-0 leading-[14.4px]">
-                  3 payments since October
+                  {paymentRecords.length} {paymentRecords.length === 1 ? 'payment' : 'payments'} recorded
                 </p>
               </div>
             </div>
@@ -366,10 +464,10 @@ export const Payments: React.FC = () => {
                   ACTIVE COURSES
                 </p>
                 <p className="text-[clamp(20px,18.3px_+_0.4vw,24px)] font-black leading-[1.2] text-[#3d2352] mt-[2px] mb-0">
-                  2
+                  {courseAccessList.length}
                 </p>
                 <p className="text-[12.5px] text-[#8a7e96] mt-[1px] mb-0 leading-[14.4px]">
-                  Access until Oct 2027
+                  {courseAccessList.length > 0 ? `Access until ${courseAccessList[0].accessUntil}` : 'No active courses'}
                 </p>
               </div>
             </div>
@@ -397,10 +495,14 @@ export const Payments: React.FC = () => {
                   REFUNDS
                 </p>
                 <p className="text-[clamp(20px,18.3px_+_0.4vw,24px)] font-black leading-[1.35] text-[#3d2352] mt-[2px] mb-0">
-                  ₹0
+                  {formatInr(totalRefundedAmount)}
                 </p>
                 <p className="text-[12.5px] text-[#8a7e96] mt-[1px] mb-0 leading-[14.4px]">
-                  Nothing refunded
+                  {refundedRecords.length > 0
+                    ? `${refundedRecords.length} refund${refundedRecords.length === 1 ? '' : 's'} completed`
+                    : refundInitiatedRecords.length > 0
+                      ? `${refundInitiatedRecords.length} refund initiated`
+                      : 'Nothing refunded'}
                 </p>
               </div>
             </div>
@@ -511,39 +613,57 @@ export const Payments: React.FC = () => {
                           {row.amountDisplay}
                         </td>
                         <td className="border-t border-[#efe4d2] py-[14px] px-[12px] align-middle">
-                          <span className="inline-block bg-[#e7f6ec] text-[#1f7a45] rounded-full px-[10px] py-[3px] text-[12.5px] font-bold leading-normal">
+                          <span
+                            className={`inline-block rounded-full px-[10px] py-[3px] text-[12.5px] font-bold leading-normal ${
+                              row.status === 'Paid'
+                                ? 'bg-[#e7f6ec] text-[#1f7a45]'
+                                : row.status === 'Pending'
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : row.status === 'Refund Initiated'
+                                ? 'bg-orange-50 text-orange-700 border border-orange-200'
+                                : row.status === 'Refunded'
+                                ? 'bg-purple-50 text-[#5b3d8c] border border-purple-200'
+                                : 'bg-red-50 text-[#b42318] border border-red-200'
+                            }`}
+                          >
                             {row.status}
                           </span>
                         </td>
                         <td className="border-t border-[#efe4d2] py-[14px] px-[12px] text-right whitespace-nowrap align-middle">
-                          <button
-                            type="button"
-                            onClick={() => setTaxRecord(row)}
-                            className="text-[13.5px] font-bold text-[#7a5aa6] hover:underline bg-transparent border-0 p-0 pr-[10px] cursor-pointer"
-                          >
-                            Tax details
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setInvoiceRecord(row)}
-                            className="h-[34px] px-[12px] rounded-full bg-transparent border border-[#7a5aa6] text-[#7a5aa6] hover:bg-[#faf5ff] text-[13px] font-bold inline-flex items-center justify-center gap-[8px] cursor-pointer transition-colors"
-                          >
-                            <svg
-                              xmlns="http://www.w3.org/2000/svg"
-                              width="15"
-                              height="15"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.7"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              className="shrink-0"
-                            >
-                              <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />
-                            </svg>
-                            <span>Invoice</span>
-                          </button>
+                          {row.status === 'Paid' ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setTaxRecord(row)}
+                                className="text-[13.5px] font-bold text-[#7a5aa6] hover:underline bg-transparent border-0 p-0 pr-[10px] cursor-pointer"
+                              >
+                                Tax details
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setInvoiceRecord(row)}
+                                className="h-[34px] px-[12px] rounded-full bg-transparent border border-[#7a5aa6] text-[#7a5aa6] hover:bg-[#faf5ff] text-[13px] font-bold inline-flex items-center justify-center gap-[8px] cursor-pointer transition-colors"
+                              >
+                                <svg
+                                  xmlns="http://www.w3.org/2000/svg"
+                                  width="15"
+                                  height="15"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="1.7"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  className="shrink-0"
+                                >
+                                  <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />
+                                </svg>
+                                <span>Invoice</span>
+                              </button>
+                            </>
+                          ) : (
+                            <span className="text-[12.5px] text-[#8a7e96]">No invoice</span>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -618,10 +738,36 @@ export const Payments: React.FC = () => {
                 <h2 className="font-lato font-black text-[clamp(16.5px,15.87px_+_0.15vw,18px)] leading-[21.6px] text-[#3d2352] m-0">
                   Refunds
                 </h2>
-                <p className="text-[14px] leading-[21.7px] text-[#5d4d6e] m-0">
-                  No refunds so far. If a consultation is cancelled or a refund is approved, you’ll see
-                  it here with its status until it reaches your account (5–7 working days).
-                </p>
+                {refundedRecords.length === 0 && refundInitiatedRecords.length === 0 ? (
+                  <p className="text-[14px] leading-[21.7px] text-[#5d4d6e] m-0">
+                    No refunds so far. If a consultation is cancelled or a refund is approved, you’ll see
+                    it here with its status until it reaches your account (5–7 working days).
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {[...refundedRecords, ...refundInitiatedRecords].map((r) => (
+                      <div
+                        key={r.id}
+                        className="flex items-center justify-between gap-2 text-[13px] py-1.5 border-b border-[#efe4d2] last:border-b-0"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold text-[#3d2352] m-0 truncate">{r.title}</p>
+                          <p className="text-[11.5px] text-[#8a7e96] m-0">{r.date}</p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="font-bold text-[#3d2352] m-0">{r.amountDisplay}</p>
+                          <span
+                            className={`text-[11px] font-bold ${
+                              r.status === 'Refunded' ? 'text-[#5b3d8c]' : 'text-orange-700'
+                            }`}
+                          >
+                            {r.status}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </section>
 
               {/* Card 3: Cosmic Purple Support Card */}
@@ -799,70 +945,159 @@ export const Payments: React.FC = () => {
         </div>
       )}
 
-      {/* Modal: Printable Invoice */}
-      {invoiceRecord && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-[#fffdf8] border border-[#efe4d2] rounded-[22px] p-6 shadow-2xl text-[#3d2352]">
-            <div className="flex items-center justify-between pb-3 border-b border-[#efe4d2]">
-              <div>
-                <p className="text-[11.5px] font-bold tracking-[1.5px] text-[#8a7e96] uppercase m-0">
-                  TAX INVOICE
-                </p>
-                <h3 className="font-lato font-black text-[20px] mt-1 mb-0">
-                  {invoiceRecord.invoiceNo}
-                </h3>
+      {/* Modal: Printable Invoice (Only when payment is complete — frozen snapshot) */}
+      {invoiceRecord && invoiceRecord.status === 'Paid' && (() => {
+        const snap = invoiceRecord.invoiceSnapshot || null;
+        const numericAmount = Number(snap?.amount ?? invoiceRecord.amount ?? 0);
+        const taxBreakdown = computeTaxBreakdown(numericAmount);
+        const billedName = snap?.billedToName || billing.name;
+        const billedEmail = snap?.billedToEmail || user?.email || '—';
+        const billedAddress = snap?.billedToAddress || billing.address || user?.city || 'India';
+        const invNo = snap?.invoiceNo || invoiceRecord.invoiceNo;
+        const dateFormatted = snap?.dateFormatted || invoiceRecord.date;
+        const payMethod = snap?.paymentMethod || invoiceRecord.method;
+        const payId = snap?.paymentId || invNo;
+        const placeOfSupply = snap?.placeOfSupply || 'Karnataka';
+        const forTitle = snap?.forTitle || invoiceRecord.title;
+        const forSubtitle = snap?.forSubtitle || 'Online course / consultation';
+        const sacCode = snap?.sacCode || invoiceRecord.sacCode || '999293';
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs">
+            <div className="w-full max-w-[680px] bg-white rounded-[18px] p-6 sm:p-8 shadow-2xl text-[#241a4a] max-h-[92vh] overflow-y-auto">
+              <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-[#ece7f3]">
+                <div className="flex items-center gap-3">
+                  <img
+                    src="/admin-logo.jpg"
+                    alt="Diviine Infinity Numerology"
+                    className="w-11 h-11 rounded-[10px] object-cover shrink-0"
+                  />
+                  <div>
+                    <h3 className="font-serif text-[19px] font-bold text-[#241a4a] m-0 leading-tight">
+                      Diviine Infinity Numerology
+                    </h3>
+                    <p className="text-[12px] text-[#6d6285] m-0 mt-0.5">
+                      123, Green Valley Road, Indiranagar, Bengaluru 560038
+                    </p>
+                    <p className="text-[12px] text-[#6d6285] m-0">
+                      GSTIN 29ABCDE1234F1Z5 · support@diviineinfinity.com
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right ml-auto">
+                  <p className="text-[16px] font-bold tracking-[1.5px] text-[#241a4a] m-0">
+                    TAX INVOICE
+                  </p>
+                  <p className="text-[12.5px] font-bold text-[#241a4a] m-0 mt-1">
+                    No. {invNo}
+                  </p>
+                  <p className="text-[12px] text-[#6d6285] m-0">Date {dateFormatted}</p>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setInvoiceRecord(null)}
-                className="text-[#8a7e96] hover:text-[#3d2352] bg-transparent border-0 text-lg cursor-pointer p-1"
-              >
-                ✕
-              </button>
-            </div>
 
-            <div className="mt-4 flex flex-col gap-2.5 text-[14px]">
-              <div className="flex justify-between gap-4">
-                <span className="text-[#8a7e96]">Billed to</span>
-                <span className="font-bold text-right">{billing.name}</span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 my-5 text-[12.5px]">
+                <div>
+                  <p className="text-[10px] font-bold tracking-[1.2px] text-[#8a7ea3] uppercase m-0">
+                    BILL TO
+                  </p>
+                  <p className="font-bold text-[#241a4a] m-0 mt-1">{billedName}</p>
+                  <p className="text-[#6d6285] m-0">{billedEmail}</p>
+                  <p className="text-[#6d6285] m-0">{billedAddress}</p>
+                </div>
+                <div className="sm:text-right">
+                  <p className="text-[10px] font-bold tracking-[1.2px] text-[#8a7ea3] uppercase m-0">
+                    PAYMENT
+                  </p>
+                  <p className="font-bold text-[#241a4a] m-0 mt-1">{payMethod}</p>
+                  <p className="text-[#6d6285] m-0">Ref {payId}</p>
+                  <p className="text-[#6d6285] m-0">Place of supply: {placeOfSupply}</p>
+                </div>
               </div>
-              <div className="flex justify-between gap-4">
-                <span className="text-[#8a7e96]">Item</span>
-                <span className="font-bold text-right">{invoiceRecord.title}</span>
-              </div>
-              <div className="flex justify-between gap-4">
-                <span className="text-[#8a7e96]">Date</span>
-                <span>{invoiceRecord.date}</span>
-              </div>
-              <div className="flex justify-between gap-4">
-                <span className="text-[#8a7e96]">Payment method</span>
-                <span>{invoiceRecord.method}</span>
-              </div>
-              <div className="flex justify-between pt-2.5 mt-1 border-t border-[#efe4d2] text-[15.5px] font-black">
-                <span>Total Paid</span>
-                <span>{invoiceRecord.amountDisplay}</span>
-              </div>
-            </div>
 
-            <div className="mt-5 flex items-center justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="px-4 h-[40px] rounded-full border border-[#7a5aa6] bg-white text-[#7a5aa6] font-bold text-[14px] cursor-pointer"
-              >
-                Print / Save PDF
-              </button>
-              <button
-                type="button"
-                onClick={() => setInvoiceRecord(null)}
-                className="px-5 h-[40px] rounded-full bg-[#7a5aa6] hover:bg-[#6a4b94] text-white font-bold text-[14px] border-0 cursor-pointer"
-              >
-                Close
-              </button>
+              <div className="rounded-[12px] border border-[#ece7f3] overflow-hidden mb-4">
+                <table className="w-full border-collapse text-[12.5px]">
+                  <thead>
+                    <tr className="bg-[#faf7f2] text-[#8a7ea3] text-[10.5px] uppercase tracking-[1px]">
+                      <th className="text-left py-2.5 px-3 font-bold">Description</th>
+                      <th className="text-left py-2.5 px-3 font-bold">SAC</th>
+                      <th className="text-left py-2.5 px-3 font-bold">Qty</th>
+                      <th className="text-right py-2.5 px-3 font-bold">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr className="border-t border-[#ece7f3]">
+                      <td className="py-3 px-3">
+                        <strong className="text-[#241a4a] block">{forTitle}</strong>
+                        <span className="text-[11.5px] text-[#6d6285]">{forSubtitle}</span>
+                      </td>
+                      <td className="py-3 px-3 text-[#4a3a5a]">{sacCode}</td>
+                      <td className="py-3 px-3 text-[#4a3a5a]">1</td>
+                      <td className="py-3 px-3 text-right font-bold text-[#241a4a]">
+                        {formatInrExact(taxBreakdown.taxable)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="max-w-[260px] ml-auto text-[12.5px] space-y-1.5 text-[#6d6285]">
+                <div className="flex justify-between">
+                  <span>Taxable value</span>
+                  <span>{formatInrExact(taxBreakdown.taxable)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>CGST 9%</span>
+                  <span>{formatInrExact(taxBreakdown.cgst)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>SGST 9%</span>
+                  <span>{formatInrExact(taxBreakdown.sgst)}</span>
+                </div>
+                <div className="flex justify-between pt-2 mt-2 border-t border-[#ece7f3] text-[14px] font-bold text-[#241a4a]">
+                  <span>Total paid</span>
+                  <span>{formatInrExact(taxBreakdown.total)}</span>
+                </div>
+              </div>
+
+              <p className="text-[11.5px] text-[#8a7e96] border-t border-[#ece7f3] pt-3.5 mt-5 mb-0">
+                Amount in words:{' '}
+                <strong className="text-[#241a4a]">{numberToWordsInr(numericAmount)}</strong>. This is a computer-generated invoice.
+              </p>
+
+              <div className="mt-5 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    printTaxInvoice({
+                      invoiceNo: invNo,
+                      dateFormatted,
+                      studentName: billedName,
+                      studentEmail: billedEmail,
+                      studentAddress: billedAddress,
+                      method: payMethod,
+                      paymentId: payId,
+                      placeOfSupply,
+                      forTitle,
+                      forSubtitle,
+                      sacCode,
+                      amount: numericAmount,
+                    })
+                  }
+                  className="px-4 h-[40px] rounded-full border border-[#7a5aa6] bg-white text-[#7a5aa6] hover:bg-[#faf5ec] font-bold text-[13.5px] cursor-pointer"
+                >
+                  Download / Print PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInvoiceRecord(null)}
+                  className="px-5 h-[40px] rounded-full bg-[#7a5aa6] hover:bg-[#6a4b94] text-white font-bold text-[13.5px] border-0 cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Modal: Contact Payment Support */}
       {showSupportModal && (

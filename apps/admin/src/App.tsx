@@ -17,6 +17,7 @@ import { LiveClasses } from './routes/LiveClasses';
 import { ScheduleLiveClass } from './routes/ScheduleLiveClass';
 import { Courses } from './routes/Courses';
 import { Payments } from './routes/Payments';
+import { PaymentDetail } from './routes/PaymentDetail';
 import { Reports } from './routes/Reports';
 import { CmsEnquiries } from './routes/CmsEnquiries';
 import { Settings } from './routes/Settings';
@@ -48,6 +49,7 @@ export const App: React.FC = () => {
             <Route path="/live-classes" element={<LiveClasses />} />
             <Route path="/live-classes/schedule" element={<ScheduleLiveClass />} />
             <Route path="/payments" element={<Payments />} />
+            <Route path="/payments/:id" element={<PaymentDetail />} />
             <Route
               path="/coupons"
               element={

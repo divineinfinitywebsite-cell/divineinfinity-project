@@ -85,61 +85,55 @@ export class AdminService {
 
   // Payments / Orders
   static async getOrders(): Promise<Array<Order & { studentName?: string; courseTitle?: string; studentEmail?: string }>> {
-    try {
-      return await apiFetch<Array<Order & { studentName?: string; courseTitle?: string; studentEmail?: string }>>('/payments/all');
-    } catch (err) {
-      console.warn('Falling back to local demo orders catalog:', err);
-      return [
-        {
-          id: 'ord-1001',
-          studentId: 'user-student-1',
-          studentName: 'Aarav Sharma',
-          studentEmail: 'aarav@example.com',
-          courseId: 'course-numerology-pro',
-          courseTitle: 'Complete Professional Numerology Mastery',
-          amount: 14999,
-          currency: 'INR',
-          status: 'completed',
-          gateway: 'razorpay',
-          gatewayOrderId: 'order_test_998877',
-          gatewayPaymentId: 'pay_test_445566',
-          createdAt: new Date(Date.now() - 7 * 86400000).toISOString(),
-          updatedAt: new Date(Date.now() - 7 * 86400000).toISOString(),
-        },
-        {
-          id: 'ord-1002',
-          studentId: 'user-student-2',
-          studentName: 'Priya Patel',
-          studentEmail: 'priya@example.com',
-          courseId: 'course-vedic-astro',
-          courseTitle: 'Vedic Astrology Fundamentals',
-          amount: 9999,
-          currency: 'INR',
-          status: 'completed',
-          gateway: 'razorpay',
-          gatewayOrderId: 'order_test_887766',
-          gatewayPaymentId: 'pay_test_332211',
-          createdAt: new Date(Date.now() - 3 * 86400000).toISOString(),
-          updatedAt: new Date(Date.now() - 3 * 86400000).toISOString(),
-        },
-        {
-          id: 'ord-1003',
-          studentId: 'user-student-3',
-          studentName: 'Rahul Verma',
-          studentEmail: 'rahul.verma@example.com',
-          courseId: 'course-tarot-secrets',
-          courseTitle: 'Tarot Symbolism & Intuitive Reading',
-          amount: 7499,
-          currency: 'INR',
-          status: 'completed',
-          gateway: 'razorpay',
-          gatewayOrderId: 'order_test_776655',
-          gatewayPaymentId: 'pay_test_221100',
-          createdAt: new Date(Date.now() - 1 * 86400000).toISOString(),
-          updatedAt: new Date(Date.now() - 1 * 86400000).toISOString(),
-        },
-      ];
-    }
+    return apiFetch<Array<Order & { studentName?: string; courseTitle?: string; studentEmail?: string }>>('/payments/all');
+  }
+
+  static async updateOrderStatus(
+    id: string,
+    status: 'paid' | 'pending' | 'failed' | 'refund_initiated' | 'refunded'
+  ): Promise<any> {
+    return apiFetch<any>(`/payments/${id}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+  }
+
+  // Consultations
+  static async getConsultations(): Promise<any[]> {
+    return apiFetch<any[]>('/consultations');
+  }
+
+  static async getConsultationById(id: string): Promise<any> {
+    return apiFetch<any>(`/consultations/${id}`);
+  }
+
+  static async createConsultation(payload: Record<string, unknown>): Promise<any> {
+    return apiFetch<any>('/consultations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static async getStudentById(id: string): Promise<any> {
+    return apiFetch<any>(`/users/profile/${id}`);
+  }
+
+  static async updateConsultation(id: string, payload: Record<string, unknown>): Promise<any> {
+    return apiFetch<any>(`/consultations/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static async getConsultationSettings(): Promise<any> {
+    return apiFetch<any>('/consultations/settings');
+  }
+
+  static async saveConsultationSettings(payload: Record<string, unknown>): Promise<any> {
+    return apiFetch<any>('/consultations/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
   }
 
   // CMS & Enquiries

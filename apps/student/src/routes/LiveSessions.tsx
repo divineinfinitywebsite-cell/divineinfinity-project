@@ -307,11 +307,11 @@ export const LiveSessions: React.FC = () => {
     };
   }, []);
 
-  const showToast = (msg: string) => {
+  const showToast = (msg: string, duration = 1500) => {
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage((prev) => (prev === msg ? null : prev));
-    }, 3500);
+    }, duration);
   };
 
   const handleRsvp = (sessionId: string, nextChoice: Exclude<SessionRsvp, null>) => {
@@ -409,15 +409,12 @@ export const LiveSessions: React.FC = () => {
           />
 
           {toastMessage && (
-            <div className="rounded-[14px] bg-[#e7f6ec] border border-[#1f7a45]/20 text-[#1f7a45] px-4 py-2.5 text-[14px] font-bold flex items-center justify-between gap-3">
-              <span>{toastMessage}</span>
-              <button
-                type="button"
-                onClick={() => setToastMessage(null)}
-                className="bg-transparent border-0 text-[#1f7a45] font-bold cursor-pointer p-0 shrink-0"
-              >
-                ✕
-              </button>
+            <div
+              role="status"
+              aria-live="polite"
+              className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[120] px-5 py-2.5 rounded-full bg-[#22133d]/90 text-white text-[13.5px] font-bold shadow-lg backdrop-blur-xs pointer-events-none max-w-[calc(100vw-32px)] text-center"
+            >
+              {toastMessage}
             </div>
           )}
 

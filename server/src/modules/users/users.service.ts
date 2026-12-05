@@ -1,47 +1,64 @@
-import { UsersModel } from './users.model';
-import type { User, Role } from '@divine/types';
-import { db } from '../../config/db.config';
+import { prisma } from '../../config/prisma';
+import type { Role } from '@divine/types';
 
 export class UsersService {
-  static getAllStudents(): User[] {
-    return UsersModel.getAll().filter((u) => u.role === 'student');
+  static async getAllStudents() {
+    return prisma.user.findMany({
+      where: { role: 'student' },
+      include: {
+        enrollments: {
+          include: {
+            course: { select: { id: true, title: true } },
+          },
+        },
+        orders: {
+          orderBy: { createdAt: 'desc' },
+        },
+        certificates: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
   }
 
-  static getAllUsers(): User[] {
-    return UsersModel.getAll();
+  static async getAllUsers() {
+    return prisma.user.findMany({
+      orderBy: { createdAt: 'desc' },
+    });
   }
 
-  static getUserProfile(id: string) {
-    const user = UsersModel.getById(id);
+  static async getUserProfile(id: string) {
+    const user = await prisma.user.findUnique({
+      where: { id },
+      include: {
+        enrollments: {
+          include: { course: { select: { id: true, title: true } } },
+        },
+        certificates: true,
+        orders: { orderBy: { createdAt: 'desc' } },
+      },
+    });
     if (!user) throw new Error('User not found');
 
-    const enrollments = Array.from(db.enrollments.values()).filter((e) => e.studentId === id);
-    const completed = enrollments.filter((e) => e.status === 'completed');
-    const certificates = Array.from(db.certificates.values()).filter((c) => c.studentId === id);
-
+    const completed = user.enrollments.filter((e) => e.progressPct >= 100);
     return {
       ...user,
-      enrolledCourseCount: enrollments.length,
+      enrolledCourseCount: user.enrollments.length,
       completedCourseCount: completed.length,
-      certificatesEarned: certificates.length,
+      certificatesEarned: user.certificates.length,
     };
   }
 
-  static toggleBlockUser(id: string, isBlocked: boolean): User {
-    const user = UsersModel.setBlocked(id, isBlocked);
-    if (!user) throw new Error('User not found');
-    return user;
+  static async toggleBlockUser(id: string, isBlocked: boolean) {
+    return prisma.user.update({
+      where: { id },
+      data: { isBlocked },
+    });
   }
 
-  static updateRole(id: string, role: Role): User {
-    const user = UsersModel.setRole(id, role);
-    if (!user) throw new Error('User not found');
-    return user;
-  }
-
-  static updateProfile(id: string, updates: { fullName?: string; phoneNumber?: string; avatarUrl?: string }): User {
-    const user = UsersModel.update(id, updates);
-    if (!user) throw new Error('User not found');
-    return user;
+  static async updateRole(id: string, role: Role) {
+    return prisma.user.update({
+      where: { id },
+      data: { role },
+    });
   }
 }

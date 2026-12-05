@@ -7,7 +7,7 @@ import { AuthService } from '../services/auth.service';
 import { authStore } from '../store/authStore';
 import { useAuth } from '../hooks/useAuth';
 
-type ProfileTab = 'profile' | 'birth' | 'security' | 'notifications' | 'privacy';
+type ProfileTab = 'profile' | 'birth' | 'billing' | 'security' | 'notifications' | 'privacy';
 
 const LANGUAGE_OPTIONS = ['English', 'Kannada', 'Hindi'] as const;
 const GENDER_OPTIONS = ['Female', 'Male', 'Other', 'Prefer not to say'] as const;
@@ -214,6 +214,54 @@ export const Profile: React.FC = () => {
   const [stateInput, setStateInput] = useState(user?.state || storedProfile.state || '');
   const [pinCodeInput, setPinCodeInput] = useState(user?.pinCode || storedProfile.pinCode || '');
 
+  // Billing details tab state (synced with Payments page)
+  const billingStorageKey = `divine_student_billing_${(user?.email || 'guest').toLowerCase()}`;
+  const [billingNameInput, setBillingNameInput] = useState(() => {
+    try {
+      const saved = localStorage.getItem(billingStorageKey);
+      if (saved) return JSON.parse(saved).name || user?.fullName || '';
+    } catch {
+      // ignore
+    }
+    return user?.fullName || '';
+  });
+  const [billingAddressInput, setBillingAddressInput] = useState(() => {
+    try {
+      const saved = localStorage.getItem(billingStorageKey);
+      if (saved) return JSON.parse(saved).address || user?.city || '';
+    } catch {
+      // ignore
+    }
+    return user?.city || '';
+  });
+  const [billingGstinInput, setBillingGstinInput] = useState(() => {
+    try {
+      const saved = localStorage.getItem(billingStorageKey);
+      if (saved) return JSON.parse(saved).gstin || '';
+    } catch {
+      // ignore
+    }
+    return '';
+  });
+
+  const handleSaveBillingDetails = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = {
+      name: billingNameInput.trim() || user?.fullName || 'Student',
+      address: billingAddressInput.trim() || user?.city || 'India',
+      gstin: billingGstinInput.trim().toUpperCase(),
+    };
+    try {
+      localStorage.setItem(billingStorageKey, JSON.stringify(cleaned));
+    } catch {
+      // ignore storage errors
+    }
+    setBillingNameInput(cleaned.name);
+    setBillingAddressInput(cleaned.address);
+    setBillingGstinInput(cleaned.gstin);
+    showToast('Billing details saved for future invoices.');
+  };
+
   // Security tab state
   const [googleConnected, setGoogleConnected] = useState(true);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -257,6 +305,21 @@ export const Profile: React.FC = () => {
     .join('')
     .slice(0, 2)
     .toUpperCase();
+
+  const validateMobileNumber = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (/[^\d+\s()-]/.test(trimmed)) {
+      return 'Mobile number can only contain digits and +, -, spaces.';
+    }
+    const digits = trimmed.replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 15) {
+      return 'Please enter a valid mobile number (10–15 digits).';
+    }
+    return null;
+  };
+
+  const mobileError = validateMobileNumber(mobileInput);
 
   const showToast = (msg: string, duration = 1500) => {
     setToastMessage(msg);
@@ -341,8 +404,8 @@ export const Profile: React.FC = () => {
           city: cityInput.trim() || undefined,
           language: preferredLanguage,
           birthName: birthNameInput.trim() || undefined,
-          placeOfBirth: placeOfBirthInput.trim() || undefined,
-          dateOfBirth: dobInput.trim() || existing.dateOfBirth || undefined,
+          placeOfBirth: placeOfBirthInput.trim() || cityInput.trim() || undefined,
+          dateOfBirth: dobInput.trim() || undefined,
           birthTime: birthTimeInput.trim() || undefined,
           gender: genderInput || undefined,
           state: stateInput.trim() || undefined,
@@ -357,20 +420,43 @@ export const Profile: React.FC = () => {
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const resolvedFullName =
+      activeTab === 'birth' && birthNameInput.trim().length >= 2
+        ? birthNameInput.trim()
+        : fullNameInput.trim();
+    if (resolvedFullName && resolvedFullName.length < 2) {
+      showToast('Full name must be at least 2 characters.', 2800);
+      return;
+    }
+    if (mobileError) {
+      showToast(mobileError, 2000);
+      return;
+    }
+
+    const resolvedCity =
+      activeTab === 'birth' && placeOfBirthInput.trim()
+        ? placeOfBirthInput.trim()
+        : cityInput.trim();
+    if (activeTab === 'birth' && placeOfBirthInput.trim() && placeOfBirthInput.trim() !== cityInput.trim()) {
+      setCityInput(placeOfBirthInput.trim());
+    } else if (activeTab === 'profile' && cityInput.trim() && !placeOfBirthInput.trim()) {
+      setPlaceOfBirthInput(cityInput.trim());
+    }
+
     setSaving(true);
     let savedToDb = false;
     try {
       await AuthService.saveOnboarding({
-        fullName: fullNameInput.trim() || undefined,
-        phoneNumber: mobileInput.trim() || undefined,
+        fullName: resolvedFullName || undefined,
+        phoneNumber: mobileInput.trim(),
         avatarUrl: avatarPreview || undefined,
-        city: cityInput.trim() || undefined,
+        city: resolvedCity,
         preferredLanguage,
-        dateOfBirth: dobInput.trim() || undefined,
-        birthTime: birthTimeInput.trim() || undefined,
-        gender: genderInput || undefined,
-        state: stateInput.trim() || undefined,
-        pinCode: pinCodeInput.trim() || undefined,
+        dateOfBirth: dobInput.trim(),
+        birthTime: birthTimeInput.trim(),
+        gender: genderInput,
+        state: stateInput.trim(),
+        pinCode: pinCodeInput.trim(),
         notifyClasses,
         notifyConsultations,
         notifyUpdates,
@@ -383,21 +469,26 @@ export const Profile: React.FC = () => {
         showToast(err.message || 'This mobile number is already registered.', 2800);
         return;
       }
+      if (err?.statusCode === 400) {
+        setSaving(false);
+        showToast(err.message || 'Please check your profile details and try again.', 2800);
+        return;
+      }
       savedToDb = false;
     }
 
     if (user && !savedToDb) {
       authStore.updateUser({
         ...user,
-        fullName: fullNameInput.trim() || user.fullName,
-        phoneNumber: mobileInput.trim() || user.phoneNumber,
-        city: cityInput.trim() || user.city,
+        fullName: resolvedFullName || user.fullName,
+        phoneNumber: mobileInput.trim() || undefined,
+        city: resolvedCity || undefined,
         preferredLanguage,
-        dateOfBirth: dobInput.trim() || user.dateOfBirth,
-        birthTime: birthTimeInput.trim() || user.birthTime,
-        gender: genderInput || user.gender,
-        state: stateInput.trim() || user.state,
-        pinCode: pinCodeInput.trim() || user.pinCode,
+        dateOfBirth: dobInput.trim() || undefined,
+        birthTime: birthTimeInput.trim() || undefined,
+        gender: genderInput || undefined,
+        state: stateInput.trim() || undefined,
+        pinCode: pinCodeInput.trim() || undefined,
         notifyClasses,
         notifyConsultations,
         notifyUpdates,
@@ -405,7 +496,11 @@ export const Profile: React.FC = () => {
       });
     }
 
-    syncLocalProfile();
+    syncLocalProfile({
+      fullName: resolvedFullName || user?.fullName,
+      city: resolvedCity || undefined,
+      placeOfBirth: placeOfBirthInput.trim() || resolvedCity || undefined,
+    });
     setSaving(false);
     showToast(savedToDb ? 'Saved successfully' : 'Saved locally');
   };
@@ -518,6 +613,26 @@ export const Profile: React.FC = () => {
                         strokeLinejoin="round"
                       >
                         <path d="m12 4 2.4 5 5.4.7-4 3.8 1 5.4L12 16.3 7.2 18.9l1-5.4-4-3.8 5.4-.7z" />
+                      </svg>
+                    ),
+                  },
+                  {
+                    key: 'billing',
+                    label: 'Billing details',
+                    icon: (
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="19"
+                        height="19"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.7"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <rect x="3" y="5" width="18" height="14" rx="2" />
+                        <path d="M3 10h18" />
                       </svg>
                     ),
                   },
@@ -692,11 +807,21 @@ export const Profile: React.FC = () => {
                         value={mobileInput}
                         onChange={(e) => setMobileInput(e.target.value)}
                         placeholder="e.g. 9886130210"
-                        className="w-full h-[48px] rounded-[12px] bg-white border border-[#e6d9c6] px-[16px] text-[15.5px] text-[#3d2352] outline-none focus:border-[#7a5aa6]"
+                        className={`w-full h-[48px] rounded-[12px] bg-white border px-[16px] text-[15.5px] text-[#3d2352] outline-none ${
+                          mobileError
+                            ? 'border-[#b42318] focus:border-[#b42318]'
+                            : 'border-[#e6d9c6] focus:border-[#7a5aa6]'
+                        }`}
                       />
-                      <p className="text-[12.5px] text-[#8a7e96] mt-[6px] ml-[4px] mb-0 leading-[14.4px]">
-                        For class updates only. Never shared.
-                      </p>
+                      {mobileError ? (
+                        <p className="text-[12px] text-[#b42318] font-medium mt-[6px] ml-[4px] mb-0 leading-[14.4px]">
+                          {mobileError}
+                        </p>
+                      ) : (
+                        <p className="text-[12.5px] text-[#8a7e96] mt-[6px] ml-[4px] mb-0 leading-[14.4px]">
+                          For class updates only. Never shared.
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -970,6 +1095,73 @@ export const Profile: React.FC = () => {
                   </form>
                 );
               })()}
+
+              {/* TAB 3B: Billing Details */}
+              {activeTab === 'billing' && (
+                <form
+                  onSubmit={handleSaveBillingDetails}
+                  className="bg-[#fffdf8] border border-[#efe4d2] rounded-[16px] p-[clamp(14px,10.6px_+_0.79vw,22px)] shadow-[0_6px_24px_rgba(90,60,120,0.06)] flex flex-col gap-[clamp(14px,11.5px_+_0.59vw,20px)]"
+                >
+                  <div>
+                    <h3 className="font-lato font-black text-[clamp(19px,17.7px_+_0.3vw,22px)] leading-[1.2] text-[#3d2352] m-0">
+                      Billing details
+                    </h3>
+                    <p className="text-[13.5px] text-[#5d4d6e] mt-[6px] mb-0">
+                      Used on future Tax Invoices. Past paid invoices remain unchanged.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,220px),1fr))] gap-[14px]">
+                    <div>
+                      <label className="block text-[14.5px] font-bold text-[#3d2352] mb-[7px]">
+                        Billing name / Legal name
+                      </label>
+                      <input
+                        type="text"
+                        value={billingNameInput}
+                        onChange={(e) => setBillingNameInput(e.target.value)}
+                        placeholder="e.g. Priya Sharma"
+                        className="w-full h-[48px] rounded-[12px] bg-white border border-[#e6d9c6] px-[16px] text-[15.5px] text-[#3d2352] outline-none focus:border-[#7a5aa6]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[14.5px] font-bold text-[#3d2352] mb-[7px]">
+                        GSTIN (optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={billingGstinInput}
+                        onChange={(e) => setBillingGstinInput(e.target.value)}
+                        placeholder="e.g. 29ABCDE1234F1Z5"
+                        className="w-full h-[48px] rounded-[12px] bg-white border border-[#e6d9c6] px-[16px] text-[15.5px] text-[#3d2352] outline-none focus:border-[#7a5aa6] uppercase"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[14.5px] font-bold text-[#3d2352] mb-[7px]">
+                      Billing address
+                    </label>
+                    <input
+                      type="text"
+                      value={billingAddressInput}
+                      onChange={(e) => setBillingAddressInput(e.target.value)}
+                      placeholder="e.g. 42, 5th Cross, Indiranagar, Bengaluru 560038"
+                      className="w-full h-[48px] rounded-[12px] bg-white border border-[#e6d9c6] px-[16px] text-[15.5px] text-[#3d2352] outline-none focus:border-[#7a5aa6]"
+                    />
+                  </div>
+
+                  <div className="flex justify-end pt-2">
+                    <button
+                      type="submit"
+                      className="h-[46px] px-[26px] rounded-full bg-[#7a5aa6] hover:bg-[#6a4b94] text-white font-bold text-[15px] border-0 cursor-pointer transition-colors"
+                    >
+                      Save billing details
+                    </button>
+                  </div>
+                </form>
+              )}
 
               {activeTab === 'security' && (
                 <section className="bg-[#fffdf8] border border-[#efe4d2] rounded-[16px] py-[clamp(16px,14.3px_+_0.4vw,20px)] px-[clamp(14px,10.6px_+_0.79vw,22px)] shadow-[0_6px_24px_rgba(90,60,120,0.06)] flex flex-col gap-[16px]">

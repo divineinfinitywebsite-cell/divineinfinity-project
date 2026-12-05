@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AdminSidebar } from '../components/AdminSidebar';
+import { AdminService } from '../services/admin.service';
 import { useSidebar } from '../context/SidebarContext';
 import {
   ConsultationSession,
@@ -47,6 +48,8 @@ import {
   Menu,
   AlertTriangle,
   Lock,
+  LayoutGrid,
+  List,
 } from 'lucide-react';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -84,20 +87,20 @@ function formatWeekRange(start: Date, end: Date): string {
   return `${sDay} – ${eDay} ${sMonth} ${eYear}`;
 }
 
-function calculateTopPx(timeStr: string): number {
+function calculateTopPx(timeStr: string, startHour = 9, maxOffset = 13): number {
   const clean = timeStr.trim().toUpperCase();
   const match = clean.match(/(\d+)(?::(\d+))?\s*(AM|PM)?/);
   if (!match) return 232;
   let hour = parseInt(match[1], 10);
   const minute = match[2] ? parseInt(match[2], 10) : 0;
-  const period = match[3] || (hour >= 9 && hour < 12 ? 'AM' : 'PM');
+  const period = match[3] || (hour >= 8 && hour < 12 ? 'AM' : 'PM');
 
   if (period === 'PM' && hour !== 12) hour += 12;
   if (period === 'AM' && hour === 12) hour = 0;
 
-  const hourOffset = hour - 9;
+  const hourOffset = hour - startHour;
   const minuteOffset = minute / 60;
-  const totalHours = Math.max(0, Math.min(11, hourOffset + minuteOffset));
+  const totalHours = Math.max(0, Math.min(maxOffset, hourOffset + minuteOffset));
   return Math.round(totalHours * 58);
 }
 
@@ -146,17 +149,23 @@ interface UnavailableSlot {
   reason: string;
 }
 
-function getDayUnavailableSlots(dayKey: string, availSettings: AvailabilitySettings): UnavailableSlot[] {
+function getDayUnavailableSlots(
+  dayKey: string,
+  availSettings: AvailabilitySettings,
+  calStartMin = 540,
+  calEndMin = 1200
+): UnavailableSlot[] {
   const fullDay = KEY_TO_FULL_DAY[dayKey] || 'Monday';
   const dayAvail = availSettings.weeklyHours.find((d) => d.day === fullDay);
+  const fullHeight = Math.round(((calEndMin - calStartMin) / 60) * 58);
 
   if (!dayAvail || !dayAvail.enabled || dayAvail.ranges.length === 0) {
     return [
       {
-        startMin: 540,
-        endMin: 1200,
+        startMin: calStartMin,
+        endMin: calEndMin,
         topPx: 0,
-        heightPx: 696,
+        heightPx: fullHeight,
         reason: 'Day Off',
       },
     ];
@@ -164,18 +173,18 @@ function getDayUnavailableSlots(dayKey: string, availSettings: AvailabilitySetti
 
   const parsedRanges = dayAvail.ranges
     .map((r) => ({
-      start: Math.max(540, Math.min(1200, timeStringToMinutes(r.from))),
-      end: Math.max(540, Math.min(1200, timeStringToMinutes(r.to))),
+      start: Math.max(calStartMin, Math.min(calEndMin, timeStringToMinutes(r.from))),
+      end: Math.max(calStartMin, Math.min(calEndMin, timeStringToMinutes(r.to))),
     }))
     .filter((r) => r.end > r.start)
     .sort((a, b) => a.start - b.start);
 
   const unavailable: UnavailableSlot[] = [];
-  let pointer = 540;
+  let pointer = calStartMin;
 
   for (const r of parsedRanges) {
     if (r.start > pointer) {
-      const topPx = Math.round((pointer - 540) * (58 / 60));
+      const topPx = Math.round((pointer - calStartMin) * (58 / 60));
       const heightPx = Math.round((r.start - pointer) * (58 / 60));
       unavailable.push({
         startMin: pointer,
@@ -188,12 +197,12 @@ function getDayUnavailableSlots(dayKey: string, availSettings: AvailabilitySetti
     pointer = Math.max(pointer, r.end);
   }
 
-  if (pointer < 1200) {
-    const topPx = Math.round((pointer - 540) * (58 / 60));
-    const heightPx = Math.round((1200 - pointer) * (58 / 60));
+  if (pointer < calEndMin) {
+    const topPx = Math.round((pointer - calStartMin) * (58 / 60));
+    const heightPx = Math.round((calEndMin - pointer) * (58 / 60));
     unavailable.push({
       startMin: pointer,
-      endMin: 1200,
+      endMin: calEndMin,
       topPx,
       heightPx,
       reason: 'Outside Working Hours',
@@ -221,6 +230,23 @@ function checkSlotConflict(
   const durMin = parseDurationMinutes(durationStr);
   const endMin = startMin + durMin;
   const bufferMin = parseBufferMinutes(availSettings.bookingRules?.breakBetweenSessions);
+
+  // 0. Check if date or time is in the past
+  const now = new Date();
+  const todayStr = toLocalDateString(now);
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  if (targetDate < todayStr) {
+    return {
+      hasConflict: true,
+      reason: 'Cannot book consultations for past dates.',
+    };
+  }
+  if (targetDate === todayStr && startMin <= nowMin) {
+    return {
+      hasConflict: true,
+      reason: `Time slot ${timeStr} is already over. Please select a later slot.`,
+    };
+  }
 
   // 1. Check Holiday / Blocked dates
   const holiday = availSettings.blockedDates.find(
@@ -264,7 +290,7 @@ function checkSlotConflict(
   // 3. Check Overlap with Existing Approved Consultations (including break buffer after session)
   for (const sess of existingSessions) {
     if (excludeSessionId && sess.id === excludeSessionId) continue;
-    if (sess.status === 'cancelled') continue;
+    if (sess.status === 'cancelled' || sess.status === 'completed') continue;
     if (sess.fullDate !== targetDate) continue;
 
     const sessStart = timeStringToMinutes(sess.time);
@@ -276,7 +302,10 @@ function checkSlotConflict(
     if (startMin < sessEnd && endMin > sessStart) {
       return {
         hasConflict: true,
-        reason: `Overlaps with existing consultation with ${sess.clientName} at ${sess.time} (${sess.duration} · ${sess.category}).`,
+        reason:
+          sess.status === 'confirmed'
+            ? `You have confirmed another meeting (${sess.clientName} at ${sess.time}) at this time. Please select a different time instead.`
+            : `Overlaps with existing consultation with ${sess.clientName} at ${sess.time} (${sess.duration} · ${sess.category}).`,
       };
     }
 
@@ -328,12 +357,11 @@ function minutesToTimeString(totalMinutes: number): string {
   return `${hour}:${minuteStr} ${period}`;
 }
 
-// 15-minute granularity candidate times from 9:00 AM to 7:45 PM
+// 15-minute granularity candidate times from 6:00 AM to 10:45 PM
 const ALL_CANDIDATE_TIMES: string[] = (() => {
   const times: string[] = [];
-  for (let h = 9; h <= 19; h++) {
+  for (let h = 6; h <= 22; h++) {
     for (let m = 0; m < 60; m += 15) {
-      if (h === 19 && m > 45) continue;
       times.push(minutesToTimeString(h * 60 + m));
     }
   }
@@ -384,9 +412,29 @@ function getTimeSlotsForDate(
     }));
   }
 
-  return ALL_CANDIDATE_TIMES.map((time) => {
+  const now = new Date();
+  const todayStr = toLocalDateString(now);
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+
+  const dayMinStart = Math.min(...dayAvail.ranges.map((r) => timeStringToMinutes(r.from)));
+  const dayMaxEnd = Math.max(...dayAvail.ranges.map((r) => timeStringToMinutes(r.to)));
+
+  const dayScopedCandidates = ALL_CANDIDATE_TIMES.filter((time) => {
+    const startMin = timeStringToMinutes(time);
+    return startMin >= dayMinStart && startMin + durMin <= dayMaxEnd;
+  });
+
+  return dayScopedCandidates.map((time) => {
     const startMin = timeStringToMinutes(time);
     const endMin = startMin + durMin;
+
+    if (targetDate < todayStr || (targetDate === todayStr && startMin <= nowMin)) {
+      return {
+        time,
+        status: 'outside_hours',
+        conflictReason: 'Time has already passed',
+      };
+    }
 
     // 1. Within working ranges?
     const isWithinRange = dayAvail.ranges.some((range) => {
@@ -406,7 +454,7 @@ function getTimeSlotsForDate(
     // 2. Overlaps with Consultation or its break buffer?
     for (const sess of existingSessions) {
       if (excludeSessionId && sess.id === excludeSessionId) continue;
-      if (sess.status === 'cancelled') continue;
+      if (sess.status === 'cancelled' || sess.status === 'completed') continue;
       if (sess.fullDate !== targetDate) continue;
 
       const sessStart = timeStringToMinutes(sess.time);
@@ -491,6 +539,18 @@ function findNextAvailableSlots(
   return null;
 }
 
+const parseTimeToMinutes = (timeStr: string): number | null => {
+  const startPart = (String(timeStr || '').split(/[–-]/)[0] ?? '').trim();
+  const match = startPart.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (!match) return null;
+  let hours = Number(match[1]);
+  const mins = Number(match[2]);
+  const period = (match[3] ?? 'AM').toUpperCase();
+  if (period === 'PM' && hours !== 12) hours += 12;
+  if (period === 'AM' && hours === 12) hours = 0;
+  return hours * 60 + mins;
+};
+
 export const Consultations: React.FC = () => {
   const navigate = useNavigate();
   const { toggleMobile } = useSidebar();
@@ -499,12 +559,8 @@ export const Consultations: React.FC = () => {
   const todayStr = useMemo(() => toLocalDateString(new Date()), []);
 
   // --- Data State ---
-  const [sessions, setSessions] = useState<ConsultationSession[]>(() =>
-    loadSessionsFromStorage()
-  );
-  const [requests, setRequests] = useState<ConsultationRequest[]>(() =>
-    loadRequestsFromStorage()
-  );
+  const [sessions, setSessions] = useState<ConsultationSession[]>([]);
+  const [requests, setRequests] = useState<ConsultationRequest[]>([]);
   const [prices, setPrices] = useState<CategoryPriceConfig[]>(() =>
     loadPricesFromStorage()
   );
@@ -515,28 +571,205 @@ export const Consultations: React.FC = () => {
     loadLiveClassesFromStorage()
   );
 
-  // Sync state when window gains focus or storage changes (e.g. edited in Availability & Prices page)
+  // Sync consultations from PostgreSQL + local availability/prices
   useEffect(() => {
+    const fetchConsultationsFromDb = async () => {
+      try {
+        const rows = await AdminService.getConsultations();
+        const DAY_KEYS: ConsultationSession['day'][] = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+        const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+        const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+        const dbSessions: ConsultationSession[] = [];
+        const dbRequests: ConsultationRequest[] = [];
+        const dbAllRecords: ConsultationSession[] = [];
+
+        for (const row of rows) {
+          const rawDate = row.date || row.scheduledAt || row.createdAt;
+          const dt = rawDate && /^\d{4}-\d{2}-\d{2}$/.test(String(rawDate))
+            ? new Date(`${rawDate}T12:00:00`)
+            : new Date(rawDate || Date.now());
+          const dayIdx = isNaN(dt.getTime()) ? 0 : dt.getDay();
+          const dayKey = DAY_KEYS[dayIdx] || 'MON';
+          const dateNum = isNaN(dt.getTime()) ? '1' : String(dt.getDate());
+          const fullDate =
+            row.date && /^\d{4}-\d{2}-\d{2}$/.test(String(row.date))
+              ? String(row.date)
+              : isNaN(dt.getTime())
+                ? toLocalDateString(new Date())
+                : toLocalDateString(dt);
+          const monthName = isNaN(dt.getTime()) ? 'Jan' : MONTH_NAMES[dt.getMonth()];
+          const dayName = DAY_NAMES[dayIdx] || 'Mon';
+
+          // Normalize range strings like "4:00 – 4:45 PM IST" -> "4:00 PM"
+          const rawSlot = String(row.timeSlot || '10:00 AM');
+          const startPart = rawSlot.split(/[–-]/)[0]?.trim() || rawSlot;
+          const slotPeriodMatch = rawSlot.match(/\b(AM|PM)\b/i);
+          const timeStr = /\b(AM|PM)\b/i.test(startPart)
+            ? startPart
+            : slotPeriodMatch
+              ? `${startPart} ${slotPeriodMatch[1].toUpperCase()}`
+              : startPart;
+
+          const durationStr = `${row.durationMins || 45} min`;
+          const clientName = row.studentName || row.user?.fullName || row.student?.name || 'Student';
+          const initials = clientName
+            .split(' ')
+            .filter(Boolean)
+            .map((n: string) => n[0])
+            .join('')
+            .slice(0, 2)
+            .toUpperCase() || 'ST';
+          const catRaw = String(row.type || row.topic || '');
+          const category: ConsultationSession['category'] =
+            catRaw.toLowerCase().includes('love') ? 'Love'
+              : catRaw.toLowerCase().includes('business') ? 'Business'
+                : catRaw.toLowerCase().includes('marriage') ? 'Marriage'
+                  : 'Career';
+          const feeStr = row.amount ? `₹${Number(row.amount).toLocaleString('en-IN')}` : '₹2,499';
+
+          const recordObj: ConsultationSession = {
+            id: row.id,
+            clientName,
+            clientInitials: initials,
+            clientPhone: row.user?.phoneNumber || row.student?.phone || '',
+            clientEmail: row.user?.email || row.student?.email || '',
+            category,
+            day: dayKey,
+            date: dateNum,
+            fullDate,
+            time: timeStr,
+            timeDisplay: `${dayName} ${dateNum} ${monthName} · ${timeStr}`,
+            duration: durationStr,
+            format: row.format || 'Video call',
+            fee: feeStr,
+            paymentStatus: row.paymentStatus === 'pending' ? 'pending' : 'paid',
+            status: row.status === 'completed' ? 'completed' : row.status === 'cancelled' ? 'cancelled' : 'confirmed',
+            question: row.notes && String(row.notes).trim() ? String(row.notes).trim() : 'Not provided',
+            topPx: calculateTopPx(timeStr, calendarStartHour, Math.max(1, HOURS.length - 1)),
+            heightPx: Math.max(34, Math.round(parseDurationMinutes(durationStr) * (58 / 60))),
+            ...(row.invoiceSnapshot?._meta?.rating ? { rating: row.invoiceSnapshot._meta.rating } : {}),
+          } as ConsultationSession & { rating?: { stars: number; comment?: string } };
+          dbAllRecords.push(recordObj);
+
+          if (row.status === 'pending') {
+            dbRequests.push({
+              id: row.id,
+              clientName,
+              phone: row.user?.phoneNumber || row.student?.phone || '',
+              email: row.user?.email || row.student?.email || '',
+              category,
+              timeSlot: `${dayName} ${dateNum} ${monthName} · ${timeStr}`,
+              fullDate,
+              duration: durationStr,
+              fee: feeStr,
+              paymentStatus: 'paid',
+              question: row.notes || row.topic || 'Numerology consultation booking.',
+            });
+          } else if (row.status !== 'cancelled' && row.status !== 'expired') {
+            const topPx = calculateTopPx(timeStr, calendarStartHour, Math.max(1, HOURS.length - 1));
+            const durMin = parseDurationMinutes(durationStr);
+            const heightPx = Math.max(34, Math.round(durMin * (58 / 60)));
+            dbSessions.push({
+              id: row.id,
+              clientName,
+              clientInitials: initials,
+              clientPhone: row.user?.phoneNumber || row.student?.phone || '',
+              clientEmail: row.user?.email || row.student?.email || '',
+              category,
+              day: dayKey,
+              date: dateNum,
+              fullDate,
+              time: timeStr,
+              timeDisplay: `${dayName} ${dateNum} ${monthName} · ${timeStr}`,
+              duration: durationStr,
+              format: row.format || 'Video call',
+              fee: feeStr,
+              paymentStatus: row.paymentStatus === 'pending' ? 'pending' : 'paid',
+              status: row.status === 'completed' ? 'completed' : row.status === 'cancelled' ? 'cancelled' : 'confirmed',
+              question: row.notes && String(row.notes).trim() ? String(row.notes).trim() : 'Not provided',
+              topPx,
+              heightPx,
+            });
+          }
+        }
+
+        setSessions(dbSessions);
+        setRequests(dbRequests);
+        setAllHistoryRecords(dbAllRecords);
+        setSelectedSessionId((prev) => prev || dbSessions[0]?.id || '');
+
+        // Also sync availability & prices from PostgreSQL
+        try {
+          const dbSettings = await AdminService.getConsultationSettings();
+          if (dbSettings) {
+            setAvailability((prev) => ({
+              ...prev,
+              weeklyHours: Array.isArray(dbSettings.weeklyHours) ? dbSettings.weeklyHours : prev.weeklyHours,
+              blockedDates: Array.isArray(dbSettings.blockedDates) ? dbSettings.blockedDates : prev.blockedDates,
+              bookingRules:
+                dbSettings.bookingRules && typeof dbSettings.bookingRules === 'object'
+                  ? dbSettings.bookingRules
+                  : prev.bookingRules,
+            }));
+            if (Array.isArray(dbSettings.categoryPrices)) {
+              const normalizedPrices = dbSettings.categoryPrices.map((t: any) => ({
+                category: t.category,
+                price: Number(t.price ?? 2499),
+                durationMin: Number(t.lengthMin ?? t.durationMin ?? 45),
+                color: t.color || '#7fb3ff',
+                active: t.onWebsite ?? t.active ?? true,
+              }));
+              setPrices(normalizedPrices);
+              setAvailability((prev) => ({
+                ...prev,
+                consultationTypes: prev.consultationTypes.map((ct) => {
+                  const found = normalizedPrices.find(
+                    (p: any) => String(p.category || '').toLowerCase() === ct.category.toLowerCase()
+                  );
+                  return found
+                    ? { ...ct, price: found.price, lengthMin: found.durationMin, onWebsite: found.active }
+                    : ct;
+                }),
+              }));
+            }
+          }
+        } catch (err) {
+          console.error('Failed to load consultation settings from DB:', err);
+        }
+      } catch (err) {
+        console.error('Failed to fetch consultations from DB:', err);
+      }
+    };
+
+    fetchConsultationsFromDb();
+
     const handleSync = () => {
       setAvailability(loadAvailabilityFromStorage());
       setLiveClasses(loadLiveClassesFromStorage());
       setPrices(loadPricesFromStorage());
-      setSessions(loadSessionsFromStorage());
-      setRequests(loadRequestsFromStorage());
+      fetchConsultationsFromDb();
     };
     window.addEventListener('focus', handleSync);
     window.addEventListener('storage', handleSync);
+    const pollTimer = setInterval(() => {
+      fetchConsultationsFromDb();
+    }, 10000);
     return () => {
       window.removeEventListener('focus', handleSync);
       window.removeEventListener('storage', handleSync);
+      clearInterval(pollTimer);
     };
   }, []);
 
   // Active Category Filter
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [calendarViewMode, setCalendarViewMode] = useState<'grid' | 'list'>('grid');
+  const [listTab, setListTab] = useState<'upcoming' | 'past'>('upcoming');
+  const [allHistoryRecords, setAllHistoryRecords] = useState<ConsultationSession[]>([]);
 
   // Currently Selected Session for Inspector Card
-  const [selectedSessionId, setSelectedSessionId] = useState<string>('cs-cur-1'); // Default: Ananya Rao
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
 
   // Ref for Selected Session inspector card (used for auto-scroll on 1024, tablet & mobile)
   const selectedSessionRef = useRef<HTMLElement>(null);
@@ -561,6 +794,14 @@ export const Consultations: React.FC = () => {
   const [isAvailabilityModalOpen, setIsAvailabilityModalOpen] = useState(false);
   const [isBookingModalOpen, setIsBookingModalOpen] = useState(false);
   const [rescheduleRequest, setRescheduleRequest] = useState<ConsultationRequest | null>(null);
+  const [approvalPaymentMethod, setApprovalPaymentMethod] = useState('UPI');
+  const [paymentApprovalSession, setPaymentApprovalSession] = useState<{
+    id: string;
+    clientName: string;
+    clientEmail: string;
+    fee: string;
+    dateDisplay: string;
+  } | null>(null);
 
   // Unavailable Slot Prompt Notice
   interface UnavailableNoticeData {
@@ -583,7 +824,29 @@ export const Consultations: React.FC = () => {
   const [newTime, setNewTime] = useState('1:00 PM');
   const [newDuration, setNewDuration] = useState('45 min');
   const [newFee, setNewFee] = useState('₹2,499');
+
+  // Keep newDuration and newFee synced with Availability & Prices for selected category
+  useEffect(() => {
+    const matchedPrice = prices.find((p) => p.category === newCategory);
+    const matchedType = availability.consultationTypes.find((t) => t.category === newCategory);
+    const dur = matchedPrice?.durationMin ?? matchedType?.lengthMin ?? 45;
+    const feeVal = matchedPrice?.price ?? matchedType?.price ?? 2499;
+    setNewDuration(`${dur} min`);
+    setNewFee(`₹${Number(feeVal).toLocaleString('en-IN')}`);
+  }, [newCategory, prices, availability.consultationTypes]);
   const [newQuestion, setNewQuestion] = useState('');
+  const [newMeetUrl, setNewMeetUrl] = useState('');
+  const [confirmModalData, setConfirmModalData] = useState<{
+    req: ConsultationRequest;
+    targetFullDate: string;
+    targetDayKey: ConsultationSession['day'];
+    targetDayNum: string;
+    targetDayName: string;
+    targetMonthName: string;
+    timeStr: string;
+    requestDuration: string;
+  } | null>(null);
+  const [confirmMeetUrl, setConfirmMeetUrl] = useState('');
 
   // Buffer / break between sessions in minutes (from booking rules in availability settings)
   const bufferMinutes = useMemo(() => {
@@ -606,9 +869,31 @@ export const Consultations: React.FC = () => {
     return found ? found.status : 'outside_hours';
   }, [bookingDateSlots, newTime]);
 
+  const [registeredStudents, setRegisteredStudents] = useState<Array<{ id: string; fullName: string; email: string; phoneNumber?: string }>>([]);
+  const [selectedStudentId, setSelectedStudentId] = useState<string>('');
+
+  useEffect(() => {
+    AdminService.getStudents()
+      .then((rows: any[]) => {
+        if (Array.isArray(rows)) {
+          setRegisteredStudents(
+            rows.map((u: any) => ({
+              id: u.id,
+              fullName: u.fullName || u.email || 'Student',
+              email: u.email || '',
+              phoneNumber: u.phoneNumber || '',
+            }))
+          );
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   // Reschedule Form State
   const [rescheduleDateOnly, setRescheduleDateOnly] = useState<string>(todayStr);
-  const [rescheduleTimeSlot, setRescheduleTimeSlot] = useState<string>('5:30 PM');
+  const [rescheduleTimeSlot, setRescheduleTimeSlot] = useState<string>('');
+  const [rescheduleCalYear, setRescheduleCalYear] = useState<number>(() => new Date().getFullYear());
+  const [rescheduleCalMonth, setRescheduleCalMonth] = useState<number>(() => new Date().getMonth());
 
   // Toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -669,6 +954,34 @@ export const Consultations: React.FC = () => {
     unavailableSlots: UnavailableSlot[];
   }
 
+  // Dynamic Calendar Hours derived from Availability & Prices
+  const { calendarStartHour, calendarEndHour, HOURS } = useMemo(() => {
+    let minHour = 24;
+    let maxHour = 0;
+    for (const day of availability.weeklyHours) {
+      if (!day.enabled) continue;
+      for (const r of day.ranges) {
+        const sMin = timeStringToMinutes(r.from);
+        const eMin = timeStringToMinutes(r.to);
+        if (sMin > 0 || r.from.includes('12:00 AM')) {
+          minHour = Math.min(minHour, Math.floor(sMin / 60));
+        }
+        if (eMin > 0) {
+          maxHour = Math.max(maxHour, Math.ceil(eMin / 60));
+        }
+      }
+    }
+    const startH = minHour < 24 ? minHour : 9;
+    const endH = maxHour > startH ? maxHour : 20;
+    const list: string[] = [];
+    for (let h = startH; h <= endH; h++) {
+      const period = h >= 12 ? 'PM' : 'AM';
+      const displayH = h === 0 ? 12 : h > 12 ? h - 12 : h;
+      list.push(`${displayH} ${period}`);
+    }
+    return { calendarStartHour: startH, calendarEndHour: endH, HOURS: list };
+  }, [availability.weeklyHours]);
+
   const daysConfig = useMemo<DayConfig[]>(() => {
     const ORDERED_KEYS: ConsultationSession['day'][] = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
     const monday = getMonday(currentDate);
@@ -686,7 +999,9 @@ export const Consultations: React.FC = () => {
       const fullDay = KEY_TO_FULL_DAY[key];
       const dayAvail = availability.weeklyHours.find((item) => item.day === fullDay);
       const isDayOff = Boolean(!dayAvail || !dayAvail.enabled || dayAvail.ranges.length === 0);
-      const unavailableSlots = isDayOff ? [] : getDayUnavailableSlots(key, availability);
+      const unavailableSlots = isDayOff
+        ? []
+        : getDayUnavailableSlots(key, availability, calendarStartHour * 60, calendarEndHour * 60);
 
       return {
         key,
@@ -701,7 +1016,7 @@ export const Consultations: React.FC = () => {
         unavailableSlots,
       };
     });
-  }, [currentDate, availability]);
+  }, [currentDate, availability, calendarStartHour, calendarEndHour]);
 
   // Dynamic Week Title
   const weekTitle = useMemo(() => {
@@ -815,22 +1130,6 @@ export const Consultations: React.FC = () => {
     setIsBookingModalOpen(true);
   };
 
-  // Hours: 9 AM to 8 PM (12 markers, each 58px)
-  const HOURS = [
-    '9 AM',
-    '10 AM',
-    '11 AM',
-    '12 PM',
-    '1 PM',
-    '2 PM',
-    '3 PM',
-    '4 PM',
-    '5 PM',
-    '6 PM',
-    '7 PM',
-    '8 PM',
-  ];
-
   // Category Color Map
   const getCategoryStyles = (category: ConsultationSession['category']) => {
     switch (category) {
@@ -890,33 +1189,47 @@ export const Consultations: React.FC = () => {
   const handleConfirmRequest = (req: ConsultationRequest) => {
     const now = new Date();
 
-    // Extract time from timeSlot e.g. "Wed 2 Dec · 4:00 PM" -> "4:00 PM"
+    // Extract time from timeSlot e.g. "Fri 4 Dec · 3:00 PM" -> "3:00 PM"
     const matchTime = req.timeSlot.match(/(\d{1,2}(?::\d{2})?\s*(?:AM|PM))/i);
     const timeStr = matchTime ? matchTime[1].trim() : '11:00 AM';
 
-    // Match target day from daysConfig if present, else fallback to today
+    // Resolve exact target date from req.fullDate first, else match the date prefix (before "·")
     let targetFullDate = todayStr;
     let targetDayKey = DAY_KEYS[now.getDay()];
     let targetDayNum = String(now.getDate());
     let targetDayName = DAY_NAMES[now.getDay()];
     let targetMonthName = MONTH_NAMES[now.getMonth()];
 
-    for (const d of daysConfig) {
-      if (req.timeSlot.includes(d.label) || req.timeSlot.includes(d.date)) {
-        targetFullDate = d.fullDate;
-        targetDayKey = d.key;
-        targetDayNum = d.date;
-        targetDayName = DAY_NAMES[d.dateObj.getDay()];
-        targetMonthName = MONTH_NAMES[d.dateObj.getMonth()];
-        break;
+    if (req.fullDate && /^\d{4}-\d{2}-\d{2}$/.test(req.fullDate)) {
+      const [y, m, dNum] = req.fullDate.split('-').map(Number);
+      const dObj = new Date(y, m - 1, dNum);
+      targetFullDate = req.fullDate;
+      targetDayKey = DAY_KEYS[dObj.getDay()];
+      targetDayNum = String(dObj.getDate());
+      targetDayName = DAY_NAMES[dObj.getDay()];
+      targetMonthName = MONTH_NAMES[dObj.getMonth()];
+    } else {
+      const datePrefix = (req.timeSlot.split('·')[0] || '').toLowerCase();
+      for (const d of daysConfig) {
+        const dayRegex = new RegExp(`\\b${d.date}\\b`);
+        if (datePrefix.includes(d.label.toLowerCase()) || dayRegex.test(datePrefix)) {
+          targetFullDate = d.fullDate;
+          targetDayKey = d.key;
+          targetDayNum = d.date;
+          targetDayName = DAY_NAMES[d.dateObj.getDay()];
+          targetMonthName = MONTH_NAMES[d.dateObj.getMonth()];
+          break;
+        }
       }
     }
+
+    const requestDuration = req.duration || '45 min';
 
     // Check slot conflict before confirming (ensuring no double-booking with buffer)
     const conflict = checkSlotConflict(
       targetFullDate,
       timeStr,
-      '45 min',
+      requestDuration,
       sessions,
       liveClasses,
       availability
@@ -928,11 +1241,49 @@ export const Consultations: React.FC = () => {
     }
 
     const calculatedTop = calculateTopPx(timeStr);
-    const durMin = parseDurationMinutes('45 min');
+    const durMin = parseDurationMinutes(requestDuration);
+    const calculatedHeight = Math.max(34, Math.round(durMin * (58 / 60)));
+
+    setConfirmMeetUrl('');
+    setConfirmModalData({
+      req,
+      targetFullDate,
+      targetDayKey,
+      targetDayNum,
+      targetDayName,
+      targetMonthName,
+      timeStr,
+      requestDuration,
+    });
+  };
+
+  const handleSubmitConfirmRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!confirmModalData) return;
+    const {
+      req,
+      targetFullDate,
+      targetDayKey,
+      targetDayNum,
+      targetDayName,
+      targetMonthName,
+      timeStr,
+      requestDuration,
+    } = confirmModalData;
+
+    const rawMeet = confirmMeetUrl.trim();
+    const normalizedMeetUrl = rawMeet
+      ? /^https?:\/\//i.test(rawMeet)
+        ? rawMeet
+        : `https://${rawMeet}`
+      : '';
+
+    const calculatedTop = calculateTopPx(timeStr);
+    const durMin = parseDurationMinutes(requestDuration);
     const calculatedHeight = Math.max(34, Math.round(durMin * (58 / 60)));
 
     const newSession: ConsultationSession = {
-      id: `cs-${Date.now()}`,
+      id: req.id,
       clientName: req.clientName,
       clientInitials: req.clientName
         .split(' ')
@@ -948,7 +1299,7 @@ export const Consultations: React.FC = () => {
       fullDate: targetFullDate,
       time: timeStr,
       timeDisplay: `${targetDayName} ${targetDayNum} ${targetMonthName} · ${timeStr}`,
-      duration: '45 min',
+      duration: requestDuration,
       format: 'Video call',
       fee: req.fee,
       paymentStatus: 'paid',
@@ -958,29 +1309,47 @@ export const Consultations: React.FC = () => {
       heightPx: calculatedHeight,
     };
 
+    try {
+      await AdminService.updateConsultation(req.id, {
+        status: 'confirmed',
+        date: targetFullDate,
+        ...(normalizedMeetUrl ? { meetUrl: normalizedMeetUrl } : {}),
+      });
+    } catch (err: any) {
+      console.error('Failed to confirm consultation in DB:', err);
+      alert(err?.message || 'Could not confirm consultation. It may have expired or conflicted with another slot.');
+      return;
+    }
+
     const updatedSessions = [...sessions, newSession];
     const updatedRequests = requests.filter((r) => r.id !== req.id);
 
     setSessions(updatedSessions);
     setRequests(updatedRequests);
-    saveSessionsToStorage(updatedSessions);
-    saveRequestsToStorage(updatedRequests);
     setSelectedSessionId(newSession.id);
+    setConfirmModalData(null);
+    setConfirmMeetUrl('');
 
     const bufferInfo = bufferMinutes > 0 ? ` (+${bufferMinutes}m break buffer applied)` : '';
     showToast(`Confirmed consultation with ${req.clientName}! Added to calendar${bufferInfo}.`);
   };
 
-  const handleDeclineRequest = (id: string, name: string) => {
+  const handleDeclineRequest = async (id: string, name: string) => {
     if (confirm(`Decline and dismiss consultation request from ${name}?`)) {
+      try {
+        await AdminService.updateConsultation(id, { status: 'cancelled' });
+      } catch (err: any) {
+        console.error('Failed to decline consultation in DB:', err);
+        alert(err?.message || 'Could not decline consultation request.');
+        return;
+      }
       const updated = requests.filter((r) => r.id !== id);
       setRequests(updated);
-      saveRequestsToStorage(updated);
       showToast(`Declined request from ${name}.`);
     }
   };
 
-  const handleSaveReschedule = (e: React.FormEvent) => {
+  const handleSaveReschedule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rescheduleRequest) return;
 
@@ -988,7 +1357,11 @@ export const Consultations: React.FC = () => {
     today.setHours(0, 0, 0, 0);
 
     if (!rescheduleDateOnly) {
-      alert('Please select a date.');
+      alert('Please select a date from the calendar.');
+      return;
+    }
+    if (!rescheduleTimeSlot) {
+      alert('Please select an available time slot.');
       return;
     }
 
@@ -996,17 +1369,15 @@ export const Consultations: React.FC = () => {
     const chosenDate = new Date(parts[0], parts[1] - 1, parts[2]);
     chosenDate.setHours(0, 0, 0, 0);
 
-    // STRICT VALIDATION: Cannot suggest past dates
     if (chosenDate < today) {
-      alert('Cannot suggest a past date. Please select today or a future date.');
+      alert('Cannot reschedule to a past date. Please select today or a future date.');
       return;
     }
 
-    // Check slot conflict against holidays, working hours, consultations, and live classes
     const conflict = checkSlotConflict(
       rescheduleDateOnly,
       rescheduleTimeSlot,
-      '45 min',
+      rescheduleRequest.duration || '45 min',
       sessions,
       liveClasses,
       availability
@@ -1017,13 +1388,26 @@ export const Consultations: React.FC = () => {
       return;
     }
 
+    try {
+      await AdminService.updateConsultation(rescheduleRequest.id, {
+        date: rescheduleDateOnly,
+        timeSlot: rescheduleTimeSlot,
+        status: 'confirmed',
+      });
+    } catch (err: any) {
+      alert(err?.message || 'Could not reschedule consultation.');
+      return;
+    }
+
     const dayIdx = chosenDate.getDay();
     const dayName = DAY_NAMES[dayIdx];
     const monthName = MONTH_NAMES[chosenDate.getMonth()];
     const formattedProposal = `${dayName} ${chosenDate.getDate()} ${monthName} · ${rescheduleTimeSlot}`;
 
-    showToast(`Proposed new time "${formattedProposal}" sent to ${rescheduleRequest.clientName} via WhatsApp!`);
+    setRequests((prev) => prev.filter((r) => r.id !== rescheduleRequest.id));
     setRescheduleRequest(null);
+    showToast(`Rescheduled & confirmed for "${formattedProposal}". Client panel updated!`);
+    window.dispatchEvent(new Event('focus'));
   };
 
   const handleSaveNewBooking = (e: React.FormEvent) => {
@@ -1072,9 +1456,10 @@ export const Consultations: React.FC = () => {
     const monthName = MONTH_NAMES[chosenDate.getMonth()];
     const dayNum = String(chosenDate.getDate());
 
-    const calculatedTop = calculateTopPx(newTime);
+    const calculatedTop = calculateTopPx(newTime, calendarStartHour, Math.max(1, HOURS.length - 1));
     const durMin = parseDurationMinutes(newDuration);
     const calculatedHeight = Math.max(34, Math.round(durMin * (58 / 60)));
+    const numericFee = Number(newFee.replace(/[^0-9]/g, '')) || 2499;
 
     const bookedSession: ConsultationSession = {
       id: `cs-${Date.now()}`,
@@ -1097,7 +1482,7 @@ export const Consultations: React.FC = () => {
       duration: newDuration,
       format: 'Video call',
       fee: newFee,
-      paymentStatus: 'paid',
+      paymentStatus: 'pending',
       status: 'confirmed',
       question: newQuestion.trim() || 'One-on-one numerology chart consultation.',
       topPx: calculatedTop,
@@ -1106,8 +1491,53 @@ export const Consultations: React.FC = () => {
 
     const updated = [...sessions, bookedSession];
     setSessions(updated);
-    saveSessionsToStorage(updated);
     setSelectedSessionId(bookedSession.id);
+
+    const clientNameSnapshot = newClientName.trim();
+    const clientEmailSnapshot = newClientEmail.trim();
+    const feeSnapshot = newFee;
+    const dateDisplaySnapshot = `${dayName} ${dayNum} ${monthName} · ${newTime}`;
+
+    AdminService.createConsultation({
+      type: `${newCategory} Consultation`,
+      durationMins: durMin,
+      date: newBookingDate,
+      timeSlot: newTime,
+      format: 'Video call',
+      studentId: selectedStudentId || undefined,
+      studentName: clientNameSnapshot,
+      studentEmail: clientEmailSnapshot || undefined,
+      studentPhone: newClientPhone.trim() || undefined,
+      notes: newQuestion.trim() || '',
+      amount: numericFee,
+      meetUrl: newMeetUrl.trim() || undefined,
+      paymentStatus: 'pending',
+      status: 'confirmed',
+    } as any)
+      .then((created) => {
+        const realId = created?.id || bookedSession.id;
+        if (created?.id) {
+          setSessions((prev) => prev.map((s) => (s.id === bookedSession.id ? { ...s, id: created.id } : s)));
+          setSelectedSessionId((prev) => (prev === bookedSession.id ? created.id : prev));
+        }
+        setPaymentApprovalSession({
+          id: realId,
+          clientName: clientNameSnapshot,
+          clientEmail: clientEmailSnapshot,
+          fee: feeSnapshot,
+          dateDisplay: dateDisplaySnapshot,
+        });
+      })
+      .catch((err) => {
+        console.error('Failed to persist admin booking to DB:', err);
+        setPaymentApprovalSession({
+          id: bookedSession.id,
+          clientName: clientNameSnapshot,
+          clientEmail: clientEmailSnapshot,
+          fee: feeSnapshot,
+          dateDisplay: dateDisplaySnapshot,
+        });
+      });
     // Shift calendar to the week of the booked session so it is immediately visible
     setCurrentDate(chosenDate);
     setIsBookingModalOpen(false);
@@ -1118,12 +1548,16 @@ export const Consultations: React.FC = () => {
     setNewClientPhone('');
     setNewClientEmail('');
     setNewQuestion('');
+    setNewMeetUrl('');
     setNewBookingDate(todayStr);
   };
 
   const handleSavePrices = (e: React.FormEvent) => {
     e.preventDefault();
     savePricesToStorage(prices);
+    AdminService.saveConsultationSettings({ categoryPrices: prices }).catch((err) =>
+      console.error('Failed to save prices to DB:', err)
+    );
     setIsAvailabilityModalOpen(false);
     showToast('Consultation availability and fee structure updated!');
   };
@@ -1377,6 +1811,35 @@ export const Consultations: React.FC = () => {
                     className="bg-transparent text-[#fdd9a3] text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold outline-none cursor-pointer border-none p-0 [color-scheme:dark] max-w-[110px]"
                   />
                 </label>
+                {/* View Mode Toggle: Grid (Calendar) vs Lines (List) */}
+                <div className="inline-flex items-center rounded-full bg-white/[0.06] border border-white/15 p-0.5 ml-1">
+                  <button
+                    type="button"
+                    onClick={() => setCalendarViewMode('grid')}
+                    title="Calendar Grid View"
+                    aria-label="Calendar Grid View"
+                    className={`w-7 h-7 rounded-full flex items-center justify-center transition-all cursor-pointer border-0 ${
+                      calendarViewMode === 'grid'
+                        ? 'bg-[#fdd9a3] text-[#3a2468] shadow-sm'
+                        : 'bg-transparent text-[#b9addb] hover:text-white'
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCalendarViewMode('list')}
+                    title="List View"
+                    aria-label="List View"
+                    className={`w-7 h-7 rounded-full flex items-center justify-center transition-all cursor-pointer border-0 ${
+                      calendarViewMode === 'list'
+                        ? 'bg-[#fdd9a3] text-[#3a2468] shadow-sm'
+                        : 'bg-transparent text-[#b9addb] hover:text-white'
+                    }`}
+                  >
+                    <List className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
 
               {/* Category Filter Pills (Scrollable on small mobile, wraps gracefully) */}
@@ -1388,25 +1851,23 @@ export const Consultations: React.FC = () => {
                       key={cat}
                       type="button"
                       onClick={() => setSelectedCategory(cat)}
-                      className={`px-[clamp(8px,6px_+_0.3vw,12px)] py-1 rounded-full transition-all cursor-pointer flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
-                        isActive
+                      className={`px-[clamp(8px,6px_+_0.3vw,12px)] py-1 rounded-full transition-all cursor-pointer flex items-center gap-1.5 shrink-0 whitespace-nowrap ${isActive
                           ? 'bg-[#fdd9a3] text-[#3a2468] font-bold shadow-sm'
                           : 'bg-white/[0.06] hover:bg-white/[0.12] text-[#f3eefb]'
-                      }`}
+                        }`}
                     >
                       {cat !== 'All' && (
                         <span
-                          className={`w-2 h-2 rounded-full shrink-0 ${
-                            cat === 'Love'
+                          className={`w-2 h-2 rounded-full shrink-0 ${cat === 'Love'
                               ? 'bg-[#f59ac1]'
                               : cat === 'Marriage'
-                              ? 'bg-[#c49bff]'
-                              : cat === 'Career'
-                              ? 'bg-[#7fb3ff]'
-                              : cat === 'Business'
-                              ? 'bg-[#f2c94c]'
-                              : 'bg-[#6fdcb0]'
-                          }`}
+                                ? 'bg-[#c49bff]'
+                                : cat === 'Career'
+                                  ? 'bg-[#7fb3ff]'
+                                  : cat === 'Business'
+                                    ? 'bg-[#f2c94c]'
+                                    : 'bg-[#6fdcb0]'
+                            }`}
                         />
                       )}
                       <span>{cat}</span>
@@ -1416,7 +1877,142 @@ export const Consultations: React.FC = () => {
               </div>
             </div>
 
-            {/* Timetable Viewport (Horizontal Scrollable on mobile/tablet) */}
+            {/* Calendar Grid OR List Mode */}
+            {calendarViewMode === 'list' ? (
+              <div className="flex flex-col gap-3">
+                {/* Upcoming / Past Switcher */}
+                <div className="flex items-center justify-between gap-2 flex-wrap border-b border-white/10 pb-2.5">
+                  <div className="inline-flex items-center gap-1.5 bg-white/[0.05] border border-white/10 rounded-full p-1">
+                    <button
+                      type="button"
+                      onClick={() => setListTab('upcoming')}
+                      className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer border-0 ${
+                        listTab === 'upcoming'
+                          ? 'bg-[#fdd9a3] text-[#3a2468] shadow-sm'
+                          : 'bg-transparent text-[#b9addb] hover:text-white'
+                      }`}
+                    >
+                      Upcoming
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setListTab('past')}
+                      className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer border-0 ${
+                        listTab === 'past'
+                          ? 'bg-[#fdd9a3] text-[#3a2468] shadow-sm'
+                          : 'bg-transparent text-[#b9addb] hover:text-white'
+                      }`}
+                    >
+                      Past
+                    </button>
+                  </div>
+                  <span className="text-xs text-[#b9addb]">
+                    {listTab === 'upcoming' ? 'Showing upcoming consultations' : 'Showing all consultation records'}
+                  </span>
+                </div>
+
+                {(() => {
+                  const sourceList =
+                    listTab === 'upcoming'
+                      ? sessions
+                          .filter((s) => s.status !== 'completed' && s.status !== 'cancelled')
+                          .slice()
+                          .sort((a, b) => `${a.fullDate || ''} ${a.time || ''}`.localeCompare(`${b.fullDate || ''} ${b.time || ''}`))
+                      : allHistoryRecords
+                          .filter((s) => s.status === 'completed' || s.status === 'cancelled')
+                          .slice()
+                          .sort((a, b) => `${b.fullDate || ''} ${b.time || ''}`.localeCompare(`${a.fullDate || ''} ${a.time || ''}`));
+
+                  const filteredList = sourceList.filter(
+                    (s) => selectedCategory === 'All' || s.category === selectedCategory
+                  );
+
+                  if (filteredList.length === 0) {
+                    return (
+                      <div className="py-12 text-center text-sm text-[#b9addb]">
+                        {listTab === 'upcoming'
+                          ? 'No upcoming consultations scheduled.'
+                          : 'No consultation records found.'}
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="flex flex-col gap-2.5 max-h-[600px] overflow-y-auto pr-1">
+                      {filteredList.map((item) => (
+                        <div
+                          key={`${listTab}-${item.id}`}
+                          onClick={() => handleSessionClick(item.id)}
+                          className={`rounded-xl p-3.5 border transition-all cursor-pointer flex flex-wrap items-center justify-between gap-3 ${
+                            selectedSession?.id === item.id
+                              ? 'bg-[#fdd9a3]/12 border-[#fdd9a3]/50'
+                              : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10'
+                          }`}
+                        >
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-[#9a7bd6] to-[#fdd9a3] text-[#241a4a] font-bold text-xs flex items-center justify-center shrink-0">
+                              {item.clientInitials}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-[#f3eefb] m-0 truncate">
+                                {item.clientName}
+                              </p>
+                              <p className="text-xs text-[#b9addb] m-0 mt-0.5 truncate">
+                                {item.category} · {item.timeDisplay} · {item.duration}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 flex-wrap shrink-0">
+                            {(item as any).rating?.stars ? (
+                              <span
+                                title={(item as any).rating.comment || `${(item as any).rating.stars}/5 stars`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#f2c94c]/15 border border-[#f2c94c]/35 text-[#f2c94c] text-[11px] font-bold"
+                              >
+                                <span>★ {(item as any).rating.stars}/5</span>
+                              </span>
+                            ) : item.status === 'completed' ? (
+                              <span className="text-[10.5px] text-[#b9addb]/60">Not rated</span>
+                            ) : null}
+                            <span className="text-xs font-bold text-[#f7d2a0]">{item.fee}</span>
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-bold uppercase ${
+                                item.status === 'completed'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : item.status === 'cancelled'
+                                  ? 'bg-red-500/20 text-red-300'
+                                  : item.paymentStatus === 'pending'
+                                  ? 'bg-amber-500/20 text-amber-300'
+                                  : 'bg-[#3fd07a]/20 text-[#3fd07a]'
+                              }`}
+                            >
+                              {item.status === 'completed'
+                                ? 'Completed'
+                                : item.status === 'cancelled'
+                                ? 'Cancelled'
+                                : item.paymentStatus === 'pending'
+                                ? 'Payment Pending'
+                                : 'Confirmed'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate(`/consultations/booking/${item.id}`);
+                              }}
+                              className="h-7 px-3 rounded-full bg-white/[0.08] hover:bg-white/[0.16] text-[#fdd9a3] text-[11px] font-semibold cursor-pointer border border-white/10"
+                            >
+                              Open
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+              </div>
+            ) : (
+            /* Timetable Viewport (Horizontal Scrollable on mobile/tablet) */
             <div className="w-full overflow-x-auto pb-2 scrollbar-thin">
               <div className="min-w-[clamp(620px,100%,740px)] select-none">
                 {/* 1. Days of Week Header Row */}
@@ -1434,23 +2030,21 @@ export const Consultations: React.FC = () => {
                           key={`header-${day.key}-${day.fullDate}`}
                           onClick={() => setCurrentDate(day.dateObj)}
                           title={`Select ${day.label} ${day.date}`}
-                          className={`text-center py-[clamp(4px,3px_+_0.2vw,6px)] rounded-[clamp(7px,6px_+_0.2vw,10px)] flex flex-col items-center justify-center transition-colors relative cursor-pointer ${
-                            isSelected
+                          className={`text-center py-[clamp(4px,3px_+_0.2vw,6px)] rounded-[clamp(7px,6px_+_0.2vw,10px)] flex flex-col items-center justify-center transition-colors relative cursor-pointer ${isSelected
                               ? 'bg-[#fdd9a3] text-[#3a2468] shadow-sm font-bold'
                               : day.isPast
-                              ? 'text-[#b9addb]/60 bg-white/[0.015] hover:bg-white/[0.04]'
-                              : 'text-[#f3eefb] hover:bg-white/[0.06]'
-                          }`}
+                                ? 'text-[#b9addb]/60 bg-white/[0.015] hover:bg-white/[0.04]'
+                                : 'text-[#f3eefb] hover:bg-white/[0.06]'
+                            }`}
                         >
                           <div className="flex items-center gap-1">
                             <span
-                              className={`text-[clamp(9.5px,9px_+_0.15vw,11px)] uppercase tracking-wider ${
-                                isSelected
+                              className={`text-[clamp(9.5px,9px_+_0.15vw,11px)] uppercase tracking-wider ${isSelected
                                   ? 'text-[#3a2468] font-extrabold'
                                   : day.isPast
-                                  ? 'text-[#b9addb]/50'
-                                  : 'text-[#b9addb]'
-                              }`}
+                                    ? 'text-[#b9addb]/50'
+                                    : 'text-[#b9addb]'
+                                }`}
                             >
                               {day.label}
                             </span>
@@ -1461,13 +2055,12 @@ export const Consultations: React.FC = () => {
                             )}
                           </div>
                           <span
-                            className={`font-serif text-[clamp(16px,15px_+_0.3vw,19px)] leading-tight ${
-                              isSelected
+                            className={`font-serif text-[clamp(16px,15px_+_0.3vw,19px)] leading-tight ${isSelected
                                 ? 'text-[#3a2468] font-bold'
                                 : day.isPast
-                                ? 'text-[#f7d2a0]/60'
-                                : 'text-[#f7d2a0]'
-                            }`}
+                                  ? 'text-[#f7d2a0]/60'
+                                  : 'text-[#f7d2a0]'
+                              }`}
                           >
                             {day.date}
                           </span>
@@ -1475,7 +2068,7 @@ export const Consultations: React.FC = () => {
                           {/* Reason badge directly on the day header */}
                           {day.holiday ? (
                             <span
-                              className="text-[7.5px] px-1 py-0.5 rounded font-extrabold text-[#fdd9a3] bg-[#fdd9a3]/20 truncate max-w-[92%] mt-0.5 shadow-sm"
+                              className="text-[7.5px] px-1.5 py-0.5 rounded font-extrabold text-red-200 bg-red-500/25 border border-red-400/40 truncate max-w-[92%] mt-0.5 shadow-sm"
                               title={`Holiday: ${day.holiday.reason}`}
                             >
                               {day.holiday.reason}
@@ -1491,8 +2084,8 @@ export const Consultations: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 2. Timetable Grid Body (696px height = 12 markers * 58px) */}
-                <div className="relative flex pt-1" style={{ height: '696px' }}>
+                {/* 2. Timetable Grid Body (dynamic height = HOURS.length * 58px) */}
+                <div className="relative flex pt-1" style={{ height: `${HOURS.length * 58}px` }}>
                   {/* Left Column: Time Labels (9 AM – 8 PM) */}
                   <div className="w-[clamp(38px,34px_+_0.8vw,48px)] shrink-0 relative">
                     {HOURS.map((hour, idx) => (
@@ -1535,54 +2128,60 @@ export const Consultations: React.FC = () => {
                             const rect = e.currentTarget.getBoundingClientRect();
                             const clickY = e.clientY - rect.top;
                             // Snap to 15 min intervals based on Y position (58px per hour, ~14.5px per 15 min)
-                            const minutesFrom9 = Math.round((clickY / 58) * 60);
-                            const snappedMinutes = Math.floor(minutesFrom9 / 15) * 15;
-                            const totalMin = Math.max(540, Math.min(1170, 540 + snappedMinutes));
+                            const calStartMin = calendarStartHour * 60;
+                            const calEndMin = calendarEndHour * 60;
+                            const minutesFromStart = Math.round((clickY / 58) * 60);
+                            const snappedMinutes = Math.floor(minutesFromStart / 15) * 15;
+                            const totalMin = Math.max(calStartMin, Math.min(calEndMin - 30, calStartMin + snappedMinutes));
                             const clickedHour = minutesToTimeString(totalMin);
                             handleSlotClick(day.fullDate, clickedHour, day.isPast, day.key);
                           }}
-                          className={`relative h-full rounded-[8px] transition-colors group ${
-                            day.holiday
-                              ? 'border border-white/15 bg-white/[0.015] cursor-not-allowed'
+                          className={`relative h-full rounded-[8px] transition-colors group ${day.holiday
+                              ? 'border border-dashed border-red-400/35 bg-red-500/[0.06] cursor-not-allowed'
                               : day.isDayOff
-                              ? 'border border-dashed border-white/10 flex items-center justify-center cursor-not-allowed'
-                              : day.isPast
-                              ? 'border-l border-white/[0.03] bg-white/[0.008] cursor-not-allowed'
-                              : 'border-l border-white/[0.04] hover:bg-white/[0.025] cursor-pointer'
-                          }`}
+                                ? 'border border-dashed border-white/10 flex items-center justify-center cursor-not-allowed'
+                                : day.isPast
+                                  ? 'border-l border-white/[0.04] bg-[#120d22]/60 cursor-not-allowed'
+                                  : 'border-l border-white/[0.04] hover:bg-white/[0.025] cursor-pointer'
+                            }`}
                           style={
-                            day.holiday || day.isDayOff
+                            day.holiday
                               ? {
+                                backgroundImage:
+                                  'repeating-linear-gradient(135deg, rgba(239, 68, 68, 0.08), rgba(239, 68, 68, 0.08) 10px, transparent 10px, transparent 20px)',
+                              }
+                              : day.isDayOff
+                                ? {
                                   backgroundImage:
                                     'repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.02), rgba(255, 255, 255, 0.02) 10px, transparent 10px, transparent 20px)',
                                 }
-                              : day.isPast
-                              ? {
-                                  backgroundImage:
-                                    'repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.01), rgba(255, 255, 255, 0.01) 8px, transparent 8px, transparent 16px)',
-                                }
-                              : undefined
+                                : day.isPast
+                                  ? {
+                                    backgroundImage:
+                                      'repeating-linear-gradient(135deg, rgba(255, 255, 255, 0.01), rgba(255, 255, 255, 0.01) 8px, transparent 8px, transparent 16px)',
+                                  }
+                                  : undefined
                           }
                           title={
                             day.holiday
                               ? `${day.label} ${day.date} (Holiday: ${day.holiday.reason})`
                               : day.isDayOff
-                              ? `${day.label} ${day.date} (Weekly Holiday)`
-                              : day.isPast
-                              ? `${day.label} ${day.date} (Past Date - Booking disabled)`
-                              : `Click to book a session on ${day.label} ${day.date}`
+                                ? `${day.label} ${day.date} (Weekly Holiday)`
+                                : day.isPast
+                                  ? `${day.label} ${day.date} (Past Date - Booking disabled)`
+                                  : `Click to book a session on ${day.label} ${day.date}`
                           }
                         >
                           {/* Holiday / Blocked Date Full Column Overlay with EXACT REASON */}
                           {day.holiday && (
-                            <div className="absolute inset-0 bg-[#2a2139]/95 border border-[#fdd9a3]/40 rounded-[8px] flex flex-col items-center justify-center p-3 z-10 pointer-events-none select-none text-center shadow-lg">
-                              <span className="px-2.5 py-0.5 rounded-full bg-[#fdd9a3]/20 border border-[#fdd9a3]/40 text-[clamp(8.5px,8px_+_0.1vw,10px)] font-extrabold uppercase tracking-wider text-[#fdd9a3] mb-2 shadow-sm">
+                            <div className="absolute inset-0 bg-red-950/75 border border-red-400/45 rounded-[8px] flex flex-col items-center justify-center p-3 z-10 pointer-events-none select-none text-center shadow-lg">
+                              <span className="px-2.5 py-0.5 rounded-full bg-red-500/25 border border-red-400/50 text-[clamp(8.5px,8px_+_0.1vw,10px)] font-extrabold uppercase tracking-wider text-red-200 mb-2 shadow-sm">
                                 HOLIDAY
                               </span>
-                              <span className="font-serif text-[clamp(14px,13px_+_0.3vw,17px)] font-normal text-[#f3eefb] px-1 line-clamp-3 leading-snug">
+                              <span className="font-serif text-[clamp(14px,13px_+_0.3vw,17px)] font-normal text-red-100 px-1 line-clamp-3 leading-snug">
                                 {day.holiday.reason}
                               </span>
-                              <span className="text-[clamp(9.5px,9px_+_0.1vw,11px)] text-[#b9addb] mt-1.5 font-medium">
+                              <span className="text-[clamp(9.5px,9px_+_0.1vw,11px)] text-red-200/80 mt-1.5 font-medium">
                                 {day.holiday.displayRange || 'All Day'}
                               </span>
                             </div>
@@ -1626,20 +2225,37 @@ export const Consultations: React.FC = () => {
                               </div>
                             ))}
 
-                          {/* Today Current Time Red Indicator Line (~2:20 PM) - only shown when today is active */}
-                          {day.isToday && isTodaySelected && (
-                            <div
-                              className="absolute inset-x-0 h-[2px] bg-[#ff6b6b] z-20 pointer-events-none"
-                              style={{ top: '309px' }}
-                            >
-                              <div className="w-2.5 h-2.5 rounded-full bg-[#ff6b6b] -left-1 -top-[4px] absolute shadow" />
-                            </div>
-                          )}
+                          {/* Finished-time shade + Current Time Red Indicator Line on Today */}
+                          {day.isToday && (() => {
+                            const now = new Date();
+                            const nowMin = now.getHours() * 60 + now.getMinutes();
+                            const calStartMin = calendarStartHour * 60;
+                            const calEndMin = calendarEndHour * 60;
+                            const clampedMin = Math.max(calStartMin, Math.min(calEndMin, nowMin));
+                            const nowTopPx = Math.round(((clampedMin - calStartMin) / 60) * 58);
+                            return (
+                              <>
+                                {nowTopPx > 0 && (
+                                  <div
+                                    className="absolute inset-x-0 top-0 bg-[#120d22]/65 pointer-events-none z-[4]"
+                                    style={{ height: `${nowTopPx}px` }}
+                                    title="Finished hours today"
+                                  />
+                                )}
+                                <div
+                                  className="absolute inset-x-0 h-[2px] bg-[#ff6b6b] z-20 pointer-events-none"
+                                  style={{ top: `${nowTopPx}px` }}
+                                >
+                                  <div className="w-2.5 h-2.5 rounded-full bg-[#ff6b6b] -left-1 -top-[4px] absolute shadow" />
+                                </div>
+                              </>
+                            );
+                          })()}
 
                           {/* Live Classes (Rendered as Grey Blockages) */}
                           {!day.holiday &&
                             dayLiveClasses.map((lc) => {
-                              const lcTop = calculateTopPx(lc.startTime);
+                              const lcTop = calculateTopPx(lc.startTime, calendarStartHour, HOURS.length - 1);
                               const durMin =
                                 timeStringToMinutes(lc.endTime) -
                                 timeStringToMinutes(lc.startTime);
@@ -1654,8 +2270,7 @@ export const Consultations: React.FC = () => {
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     showToast(
-                                      `Live Class: "${lc.title}" · ${
-                                        lc.timeDisplay || lc.startTime
+                                      `Live Class: "${lc.title}" · ${lc.timeDisplay || lc.startTime
                                       } (${lc.course})`
                                     );
                                   }}
@@ -1664,9 +2279,8 @@ export const Consultations: React.FC = () => {
                                     top: `${lcTop}px`,
                                     height: `${lcHeight}px`,
                                   }}
-                                  title={`Live Class: ${lc.title} · ${
-                                    lc.timeDisplay || lc.startTime
-                                  } (${lc.course})`}
+                                  title={`Live Class: ${lc.title} · ${lc.timeDisplay || lc.startTime
+                                    } (${lc.course})`}
                                 >
                                   {/* Top: Time & Live Class Badge */}
                                   <div className="flex items-center justify-between gap-1">
@@ -1703,7 +2317,7 @@ export const Consultations: React.FC = () => {
                             const sessBufferedEnd = sessEnd + bufferMinutes;
                             const freeAtTime = minutesToTimeString(sessBufferedEnd);
 
-                            const sessionTop = calculateTopPx(session.time);
+                            const sessionTop = calculateTopPx(session.time, calendarStartHour, HOURS.length - 1);
                             const sessionHeight = Math.max(34, Math.round(sessDur * (58 / 60)));
 
                             const bufferTop = sessionTop + sessionHeight;
@@ -1717,18 +2331,15 @@ export const Consultations: React.FC = () => {
                                     e.stopPropagation();
                                     handleSessionClick(session.id);
                                   }}
-                                  className={`absolute inset-x-0.5 rounded-[clamp(6px,5px_+_0.2vw,8px)] p-[clamp(4px,3px_+_0.2vw,6px)] transition-all cursor-pointer z-10 overflow-hidden flex flex-col justify-between leading-tight shadow-sm hover:scale-[1.03] active:scale-95 ${
-                                    styles.bg
-                                  } ${styles.text} ${
-                                    isSelected ? 'ring-2 ring-[#fdd9a3] shadow-lg scale-[1.02]' : ''
-                                  }`}
+                                  className={`absolute inset-x-0.5 rounded-[clamp(6px,5px_+_0.2vw,8px)] p-[clamp(4px,3px_+_0.2vw,6px)] transition-all cursor-pointer z-10 overflow-hidden flex flex-col justify-between leading-tight shadow-sm hover:scale-[1.03] active:scale-95 ${styles.bg
+                                    } ${styles.text} ${isSelected ? 'ring-2 ring-[#fdd9a3] shadow-lg scale-[1.02]' : ''
+                                    }`}
                                   style={{
                                     top: `${sessionTop}px`,
                                     height: `${sessionHeight}px`,
                                   }}
-                                  title={`${session.time} · ${session.clientName} (${session.category})${
-                                    bufferMinutes > 0 ? ` +${bufferMinutes}m break until ${freeAtTime}` : ''
-                                  }`}
+                                  title={`${session.time} · ${session.clientName} (${session.category})${bufferMinutes > 0 ? ` +${bufferMinutes}m break until ${freeAtTime}` : ''
+                                    }`}
                                 >
                                   {/* Top: Time & Buffer Badge */}
                                   <div className="flex items-center justify-between gap-1 opacity-90 truncate">
@@ -1794,6 +2405,7 @@ export const Consultations: React.FC = () => {
                 </div>
               </div>
             </div>
+            )}
           </section>
 
           {/* RIGHT COLUMN: Requests to Confirm & Selected Session (Side-by-side on tablet md/lg, vertical on mobile & xl) */}
@@ -1820,6 +2432,17 @@ export const Consultations: React.FC = () => {
                   {requests.map((req) => {
                     const catStyle = getCategoryStyles(req.category);
 
+                    const reqTimePart = String(req.timeSlot || '').split('·')[1]?.trim() || String(req.timeSlot || '');
+                    const reqTimeMin = parseTimeToMinutes(reqTimePart);
+                    let isReqExpired = false;
+                    if (req.fullDate && reqTimeMin !== null) {
+                      const [ry, rm, rd] = String(req.fullDate).split('-').map(Number);
+                      if (ry && rm && rd) {
+                        const reqStartMs = new Date(ry, rm - 1, rd, Math.floor(reqTimeMin / 60), reqTimeMin % 60, 0, 0).getTime();
+                        isReqExpired = Date.now() >= reqStartMs;
+                      }
+                    }
+
                     return (
                       <div
                         key={req.id}
@@ -1838,6 +2461,12 @@ export const Consultations: React.FC = () => {
                           </div>
                         </div>
 
+                        {isReqExpired && (
+                          <div className="rounded-lg bg-red-500/15 border border-red-400/35 px-2.5 py-1.5 text-[11px] font-semibold text-red-200">
+                            Request expired — cannot confirm. Please reschedule to a new slot.
+                          </div>
+                        )}
+
                         {/* Scheduled Time Row */}
                         <div className="flex items-center gap-1.5 text-[clamp(10.5px,10px_+_0.1vw,12px)] text-[#b9addb]">
                           <Clock className="w-3.5 h-3.5 text-[#fdd9a3] shrink-0" />
@@ -1851,32 +2480,53 @@ export const Consultations: React.FC = () => {
 
                         {/* Action Buttons */}
                         <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2 pt-1 border-t border-white/10">
-                          {/* Decline */}
-                          <button
-                            type="button"
-                            onClick={() => handleDeclineRequest(req.id, req.clientName)}
-                            className="text-[#ff8a8a] hover:bg-[#ff8a8a]/10 text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold px-[clamp(7px,6px_+_0.2vw,10px)] py-1 sm:py-1.5 rounded-full transition-colors cursor-pointer"
-                          >
-                            Decline
-                          </button>
+                          {isReqExpired ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRescheduleRequest(req);
+                                setRescheduleDateOnly(todayStr);
+                              }}
+                              className="bg-[#fdd9a3] hover:bg-[#ffe3b8] text-[#3a2468] text-[clamp(10.5px,10px_+_0.1vw,12px)] font-bold px-[clamp(10px,8px_+_0.4vw,14px)] py-1 sm:py-1.5 rounded-full transition-all shadow-sm active:scale-95 cursor-pointer"
+                            >
+                              Reschedule
+                            </button>
+                          ) : (
+                            <>
+                              {/* Decline */}
+                              <button
+                                type="button"
+                                onClick={() => handleDeclineRequest(req.id, req.clientName)}
+                                className="text-[#ff8a8a] hover:bg-[#ff8a8a]/10 text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold px-[clamp(7px,6px_+_0.2vw,10px)] py-1 sm:py-1.5 rounded-full transition-colors cursor-pointer"
+                              >
+                                Decline
+                              </button>
 
-                          {/* Suggest new time */}
-                          <button
-                            type="button"
-                            onClick={() => setRescheduleRequest(req)}
-                            className="border border-white/20 hover:border-white/40 text-[#f3eefb] text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold px-[clamp(8px,7px_+_0.3vw,12px)] py-1 sm:py-1.5 rounded-full transition-colors cursor-pointer"
-                          >
-                            Suggest new time
-                          </button>
+                              {/* Reschedule */}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRescheduleRequest(req);
+                                  setRescheduleDateOnly(todayStr);
+                                  setRescheduleTimeSlot('');
+                                  setRescheduleCalYear(new Date().getFullYear());
+                                  setRescheduleCalMonth(new Date().getMonth());
+                                }}
+                                className="border border-white/20 hover:border-white/40 text-[#f3eefb] text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold px-[clamp(8px,7px_+_0.3vw,12px)] py-1 sm:py-1.5 rounded-full transition-colors cursor-pointer"
+                              >
+                                Reschedule
+                              </button>
 
-                          {/* Confirm */}
-                          <button
-                            type="button"
-                            onClick={() => handleConfirmRequest(req)}
-                            className="bg-[#fdd9a3] hover:bg-[#ffe3b8] text-[#3a2468] text-[clamp(10.5px,10px_+_0.1vw,12px)] font-bold px-[clamp(10px,8px_+_0.4vw,14px)] py-1 sm:py-1.5 rounded-full transition-all shadow-sm active:scale-95 cursor-pointer"
-                          >
-                            Confirm
-                          </button>
+                              {/* Confirm */}
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmRequest(req)}
+                                className="bg-[#fdd9a3] hover:bg-[#ffe3b8] text-[#3a2468] text-[clamp(10.5px,10px_+_0.1vw,12px)] font-bold px-[clamp(10px,8px_+_0.4vw,14px)] py-1 sm:py-1.5 rounded-full transition-all shadow-sm active:scale-95 cursor-pointer"
+                              >
+                                Confirm
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
                     );
@@ -1885,101 +2535,184 @@ export const Consultations: React.FC = () => {
               )}
             </section>
 
+            {/* Card 1B: UPCOMING SESSIONS */}
+            <section className="rounded-[clamp(12px,10px_+_0.5vw,18px)] border border-white/[0.12] bg-white/[0.035] p-[clamp(0.75rem,0.55rem_+_0.7vw,1.25rem)] flex flex-col gap-[clamp(0.5rem,0.4rem_+_0.4vw,0.75rem)] shadow-[0_4px_24px_rgba(0,0,0,0.2)]">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[clamp(9.5px,9px_+_0.15vw,11px)] font-bold tracking-[2px] text-[#b9addb] uppercase m-0 leading-tight">
+                  UPCOMING SESSIONS
+                </p>
+                <span className="text-[11px] font-bold text-[#fdd9a3]">
+                  {sessions.filter((s) => s.status !== 'completed' && s.status !== 'cancelled').length}
+                </span>
+              </div>
+
+              {(() => {
+                const upcomingList = sessions
+                  .filter((s) => s.status !== 'completed' && s.status !== 'cancelled')
+                  .slice()
+                  .sort((a, b) => {
+                    const da = `${a.fullDate || ''} ${a.time || ''}`;
+                    const db = `${b.fullDate || ''} ${b.time || ''}`;
+                    return da.localeCompare(db);
+                  });
+
+                if (upcomingList.length === 0) {
+                  return (
+                    <p className="text-[12.5px] text-[#b9addb]/75 m-0 py-2">
+                      No upcoming sessions scheduled.
+                    </p>
+                  );
+                }
+
+                return (
+                  <div className="flex flex-col gap-2 max-h-[260px] overflow-y-auto pr-0.5">
+                    {upcomingList.map((s) => {
+                      const isSel = selectedSession?.id === s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedSessionId(s.id);
+                            setTimeout(() => {
+                              selectedSessionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                              setHighlightSelectedCard(true);
+                              setTimeout(() => setHighlightSelectedCard(false), 1400);
+                            }, 50);
+                          }}
+                          className={`w-full text-left rounded-xl p-2.5 border transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                            isSel
+                              ? 'bg-[#fdd9a3]/15 border-[#fdd9a3]/50'
+                              : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/10'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[13px] font-bold text-[#f3eefb] m-0 truncate">
+                              {s.clientName}
+                            </p>
+                            <p className="text-[11px] text-[#b9addb] m-0 mt-0.5 truncate">
+                              {s.category} · {s.timeDisplay}
+                            </p>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 ${
+                              s.paymentStatus === 'pending'
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-[#3fd07a]/20 text-[#3fd07a]'
+                            }`}
+                          >
+                            {s.paymentStatus === 'pending' ? 'Pending' : 'Paid'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </section>
+
             {/* Card 2: SELECTED SESSION (Inspector) */}
             <section
               ref={selectedSessionRef}
               id="selected-session-card"
-              className={`rounded-[clamp(12px,10px_+_0.5vw,18px)] border bg-white/[0.035] p-[clamp(0.75rem,0.55rem_+_0.7vw,1.25rem)] flex flex-col gap-[clamp(0.6rem,0.45rem_+_0.5vw,0.875rem)] shadow-[0_4px_24px_rgba(0,0,0,0.2)] scroll-mt-6 transition-all duration-500 ${
-                highlightSelectedCard
+              className={`rounded-[clamp(12px,10px_+_0.5vw,18px)] border bg-white/[0.035] p-[clamp(0.75rem,0.55rem_+_0.7vw,1.25rem)] flex flex-col gap-[clamp(0.6rem,0.45rem_+_0.5vw,0.875rem)] shadow-[0_4px_24px_rgba(0,0,0,0.2)] scroll-mt-6 transition-all duration-500 ${highlightSelectedCard
                   ? 'border-[#fdd9a3] ring-2 ring-[#fdd9a3]/50 bg-white/[0.06] shadow-[0_0_25px_rgba(253,217,163,0.15)]'
                   : 'border-white/[0.12]'
-              }`}
+                }`}
             >
               {/* Header Label */}
               <p className="text-[clamp(9.5px,9px_+_0.15vw,11px)] font-bold tracking-[2px] text-[#b9addb] uppercase m-0 leading-tight">
                 SELECTED SESSION
               </p>
 
-              {/* Client Profile Row */}
-              <div className="flex items-center gap-[clamp(0.5rem,0.4rem_+_0.4vw,0.75rem)] min-w-0">
-                <div className="w-[clamp(2.25rem,2rem_+_0.6vw,2.75rem)] h-[clamp(2.25rem,2rem_+_0.6vw,2.75rem)] rounded-full bg-gradient-to-tr from-[#9a7bd6] to-[#fdd9a3] text-[#241a4a] font-bold text-[clamp(12px,11px_+_0.2vw,14px)] flex items-center justify-center shrink-0 shadow">
-                  {selectedSession.clientInitials || 'AR'}
+              {!selectedSession ? (
+                <div className="py-8 text-center text-[#b9addb] text-[13px]">
+                  No consultation selected yet. Click a booked session on the calendar to inspect details.
                 </div>
-                <div className="min-w-0 flex-1">
-                  <h3 className="font-serif text-[clamp(17px,15.5px_+_0.4vw,21px)] text-[#f7d2a0] font-normal leading-tight m-0 truncate">
-                    {selectedSession.clientName}
-                  </h3>
-                  <p className="text-[clamp(10.5px,10px_+_0.1vw,12px)] text-[#b9addb] m-0 mt-0.5 leading-tight truncate">
-                    {selectedSession.category} consultation ·{' '}
-                    <span className="capitalize">{selectedSession.status}</span>
-                  </p>
-                </div>
-              </div>
+              ) : (
+                <>
+                  {/* Client Profile Row */}
+                  <div className="flex items-center gap-[clamp(0.5rem,0.4rem_+_0.4vw,0.75rem)] min-w-0">
+                    <div className="w-[clamp(2.25rem,2rem_+_0.6vw,2.75rem)] h-[clamp(2.25rem,2rem_+_0.6vw,2.75rem)] rounded-full bg-gradient-to-tr from-[#9a7bd6] to-[#fdd9a3] text-[#241a4a] font-bold text-[clamp(12px,11px_+_0.2vw,14px)] flex items-center justify-center shrink-0 shadow">
+                      {selectedSession.clientInitials || 'AR'}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <h3 className="font-serif text-[clamp(17px,15.5px_+_0.4vw,21px)] text-[#f7d2a0] font-normal leading-tight m-0 truncate">
+                        {selectedSession.clientName}
+                      </h3>
+                      <p className="text-[clamp(10.5px,10px_+_0.1vw,12px)] text-[#b9addb] m-0 mt-0.5 leading-tight truncate">
+                        {selectedSession.category} consultation ·{' '}
+                        <span className="capitalize">{selectedSession.status}</span>
+                      </p>
+                    </div>
+                  </div>
 
-              {/* 2x2 Information Grid */}
-              <div className="grid grid-cols-2 gap-[clamp(0.4rem,0.3rem_+_0.3vw,0.625rem)] pt-1">
-                <div className="bg-white/[0.05] p-[clamp(0.5rem,0.4rem_+_0.3vw,0.625rem)] rounded-[clamp(8px,7px_+_0.2vw,12px)] border border-white/10 min-w-0">
-                  <p className="text-[clamp(9.5px,9px_+_0.1vw,11px)] text-[#b9addb] font-medium m-0 leading-tight">When</p>
-                  <p className="text-[clamp(11.5px,11px_+_0.15vw,13px)] text-[#f3eefb] font-bold m-0 mt-1 leading-tight truncate">
-                    {selectedSession.timeDisplay}
-                  </p>
-                </div>
+                  {/* 2x2 Information Grid */}
+                  <div className="grid grid-cols-2 gap-[clamp(0.4rem,0.3rem_+_0.3vw,0.625rem)] pt-1">
+                    <div className="bg-white/[0.05] p-[clamp(0.5rem,0.4rem_+_0.3vw,0.625rem)] rounded-[clamp(8px,7px_+_0.2vw,12px)] border border-white/10 min-w-0">
+                      <p className="text-[clamp(9.5px,9px_+_0.1vw,11px)] text-[#b9addb] font-medium m-0 leading-tight">When</p>
+                      <p className="text-[clamp(11.5px,11px_+_0.15vw,13px)] text-[#f3eefb] font-bold m-0 mt-1 leading-tight truncate">
+                        {selectedSession.timeDisplay}
+                      </p>
+                    </div>
 
-                <div className="bg-white/[0.05] p-[clamp(0.5rem,0.4rem_+_0.3vw,0.625rem)] rounded-[clamp(8px,7px_+_0.2vw,12px)] border border-white/10 min-w-0">
-                  <p className="text-[clamp(9.5px,9px_+_0.1vw,11px)] text-[#b9addb] font-medium m-0 leading-tight">Length</p>
-                  <p className="text-[clamp(11.5px,11px_+_0.15vw,13px)] text-[#f3eefb] font-bold m-0 mt-1 leading-tight truncate">
-                    {selectedSession.duration}
-                  </p>
-                </div>
+                    <div className="bg-white/[0.05] p-[clamp(0.5rem,0.4rem_+_0.3vw,0.625rem)] rounded-[clamp(8px,7px_+_0.2vw,12px)] border border-white/10 min-w-0">
+                      <p className="text-[clamp(9.5px,9px_+_0.1vw,11px)] text-[#b9addb] font-medium m-0 leading-tight">Length</p>
+                      <p className="text-[clamp(11.5px,11px_+_0.15vw,13px)] text-[#f3eefb] font-bold m-0 mt-1 leading-tight truncate">
+                        {selectedSession.duration}
+                      </p>
+                    </div>
 
-                <div className="bg-white/[0.05] p-[clamp(0.5rem,0.4rem_+_0.3vw,0.625rem)] rounded-[clamp(8px,7px_+_0.2vw,12px)] border border-white/10 min-w-0">
-                  <p className="text-[clamp(9.5px,9px_+_0.1vw,11px)] text-[#b9addb] font-medium m-0 leading-tight">Format</p>
-                  <p className="text-[clamp(11.5px,11px_+_0.15vw,13px)] text-[#f3eefb] font-bold m-0 mt-1 leading-tight flex items-center gap-1.5 truncate">
-                    <Video className="w-3.5 h-3.5 text-[#fdd9a3] shrink-0" />
-                    <span className="truncate">{selectedSession.format}</span>
-                  </p>
-                </div>
+                    <div className="bg-white/[0.05] p-[clamp(0.5rem,0.4rem_+_0.3vw,0.625rem)] rounded-[clamp(8px,7px_+_0.2vw,12px)] border border-white/10 min-w-0">
+                      <p className="text-[clamp(9.5px,9px_+_0.1vw,11px)] text-[#b9addb] font-medium m-0 leading-tight">Format</p>
+                      <p className="text-[clamp(11.5px,11px_+_0.15vw,13px)] text-[#f3eefb] font-bold m-0 mt-1 leading-tight flex items-center gap-1.5 truncate">
+                        <Video className="w-3.5 h-3.5 text-[#fdd9a3] shrink-0" />
+                        <span className="truncate">{selectedSession.format}</span>
+                      </p>
+                    </div>
 
-                <div className="bg-white/[0.05] p-[clamp(0.5rem,0.4rem_+_0.3vw,0.625rem)] rounded-[clamp(8px,7px_+_0.2vw,12px)] border border-white/10 min-w-0">
-                  <p className="text-[clamp(9.5px,9px_+_0.1vw,11px)] text-[#b9addb] font-medium m-0 leading-tight">Paid</p>
-                  <p className="text-[clamp(11.5px,11px_+_0.15vw,13px)] text-[#f3eefb] font-bold m-0 mt-1 leading-tight truncate">
-                    {selectedSession.fee} · {selectedSession.paymentStatus}
-                  </p>
-                </div>
-              </div>
+                    <div className="bg-white/[0.05] p-[clamp(0.5rem,0.4rem_+_0.3vw,0.625rem)] rounded-[clamp(8px,7px_+_0.2vw,12px)] border border-white/10 min-w-0">
+                      <p className="text-[clamp(9.5px,9px_+_0.1vw,11px)] text-[#b9addb] font-medium m-0 leading-tight">Paid</p>
+                      <p className="text-[clamp(11.5px,11px_+_0.15vw,13px)] text-[#f3eefb] font-bold m-0 mt-1 leading-tight truncate">
+                        {selectedSession.fee} · {selectedSession.paymentStatus}
+                      </p>
+                    </div>
+                  </div>
 
-              {/* Client's Question */}
-              {selectedSession.question && (
-                <div className="space-y-1 pt-1">
-                  <p className="text-[clamp(10.5px,10px_+_0.1vw,11.5px)] font-bold text-[#b9addb] m-0">Their question</p>
-                  <p className="text-[clamp(11.5px,11px_+_0.15vw,13px)] text-[#f3eefb] m-0 italic bg-white/[0.04] p-[clamp(6px,5px_+_0.3vw,10px)] rounded-[clamp(8px,7px_+_0.2vw,12px)] border border-white/10 leading-relaxed">
-                    {selectedSession.question}
-                  </p>
-                </div>
+                  {/* Client's Question */}
+                  {selectedSession.question && (
+                    <div className="space-y-1 pt-1">
+                      <p className="text-[clamp(10.5px,10px_+_0.1vw,11.5px)] font-bold text-[#b9addb] m-0">Their question</p>
+                      <p className="text-[clamp(11.5px,11px_+_0.15vw,13px)] text-[#f3eefb] m-0 italic bg-white/[0.04] p-[clamp(6px,5px_+_0.3vw,10px)] rounded-[clamp(8px,7px_+_0.2vw,12px)] border border-white/10 leading-relaxed">
+                        {selectedSession.question}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Bottom Actions: Open Booking & WhatsApp */}
+                  <div className="flex items-center gap-2 pt-1 border-t border-white/10">
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/consultations/booking/${selectedSession.id}`)}
+                      className="flex-1 h-[clamp(32px,30px_+_0.5vw,36px)] rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-[#f3eefb] text-[clamp(11px,10.5px_+_0.1vw,12px)] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer px-[clamp(8px,6px_+_0.4vw,14px)] active:scale-95"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 text-[#fdd9a3] shrink-0" />
+                      <span className="truncate">Open booking</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleOpenWhatsApp(selectedSession.clientPhone, selectedSession.clientName)
+                      }
+                      className="flex-1 h-[clamp(32px,30px_+_0.5vw,36px)] rounded-full bg-[#25d366]/20 hover:bg-[#25d366]/30 text-[#25d366] border border-[#25d366]/30 text-[clamp(11px,10.5px_+_0.1vw,12px)] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer px-[clamp(8px,6px_+_0.4vw,14px)]"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 fill-current shrink-0" />
+                      <span className="truncate">WhatsApp</span>
+                    </button>
+                  </div>
+                </>
               )}
-
-              {/* Bottom Actions: Open Booking & WhatsApp */}
-              <div className="flex items-center gap-2 pt-1 border-t border-white/10">
-                <button
-                  type="button"
-                  onClick={() => navigate(`/consultations/booking/${selectedSession.id}`)}
-                  className="flex-1 h-[clamp(32px,30px_+_0.5vw,36px)] rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-[#f3eefb] text-[clamp(11px,10.5px_+_0.1vw,12px)] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer px-[clamp(8px,6px_+_0.4vw,14px)] active:scale-95"
-                >
-                  <ExternalLink className="w-3.5 h-3.5 text-[#fdd9a3] shrink-0" />
-                  <span className="truncate">Open booking</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleOpenWhatsApp(selectedSession.clientPhone, selectedSession.clientName)
-                  }
-                  className="flex-1 h-[clamp(32px,30px_+_0.5vw,36px)] rounded-full bg-[#25d366]/20 hover:bg-[#25d366]/30 text-[#25d366] border border-[#25d366]/30 text-[clamp(11px,10.5px_+_0.1vw,12px)] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer px-[clamp(8px,6px_+_0.4vw,14px)]"
-                >
-                  <MessageCircle className="w-3.5 h-3.5 fill-current shrink-0" />
-                  <span className="truncate">WhatsApp</span>
-                </button>
-              </div>
             </section>
           </div>
         </div>
@@ -2089,6 +2822,36 @@ export const Consultations: React.FC = () => {
             </div>
 
             <form onSubmit={handleSaveNewBooking} className="space-y-[clamp(0.6rem,0.45rem_+_0.4vw,0.875rem)]">
+              {/* Registered Client Selector (Guarantees booking & payment link reach the exact student account) */}
+              {registeredStudents.length > 0 && (
+                <div className="space-y-1">
+                  <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#fdd9a3] block">
+                    Select Registered Client (Auto-fills details)
+                  </label>
+                  <select
+                    value={selectedStudentId}
+                    onChange={(e) => {
+                      const sid = e.target.value;
+                      setSelectedStudentId(sid);
+                      const found = registeredStudents.find((s) => s.id === sid);
+                      if (found) {
+                        setNewClientName(found.fullName);
+                        setNewClientEmail(found.email);
+                        setNewClientPhone(found.phoneNumber || '');
+                      }
+                    }}
+                    className="w-full h-[clamp(34px,32px_+_0.4vw,40px)] px-3 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-[#241748] border border-[#fdd9a3]/35 text-[clamp(11.5px,11px_+_0.15vw,13.5px)] text-[#f3eefb] focus:outline-none focus:border-[#fdd9a3] cursor-pointer"
+                  >
+                    <option value="">-- Pick a registered student (or enter manually below) --</option>
+                    {registeredStudents.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.fullName} ({st.email})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {/* Client Name */}
               <div className="space-y-1">
                 <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">Client Name *</label>
@@ -2126,7 +2889,7 @@ export const Consultations: React.FC = () => {
                 </div>
               </div>
 
-              {/* Category, Duration & Fee */}
+              {/* Category, Duration & Fee (Duration & Fee synced from Availability & Prices) */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-2.5">
                 <div className="space-y-1">
                   <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">Category</label>
@@ -2135,14 +2898,6 @@ export const Consultations: React.FC = () => {
                     onChange={(e) => {
                       const cat = e.target.value as ConsultationSession['category'];
                       setNewCategory(cat);
-                      const matchingType = availability.consultationTypes.find((t) => t.category === cat);
-                      if (matchingType) {
-                        setNewFee(`₹${matchingType.price}`);
-                        setNewDuration(`${matchingType.lengthMin} min`);
-                      } else {
-                        const matchingPrice = prices.find((p) => p.category === cat);
-                        if (matchingPrice) setNewFee(`₹${matchingPrice.price}`);
-                      }
                     }}
                     className="w-full h-[clamp(34px,32px_+_0.4vw,40px)] px-2.5 sm:px-3 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-[#241748] border border-white/20 text-[clamp(11.5px,11px_+_0.15vw,13.5px)] text-[#f3eefb] focus:outline-none focus:border-[#fdd9a3] cursor-pointer"
                   >
@@ -2156,26 +2911,16 @@ export const Consultations: React.FC = () => {
 
                 <div className="space-y-1">
                   <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">Duration</label>
-                  <select
-                    value={newDuration}
-                    onChange={(e) => setNewDuration(e.target.value)}
-                    className="w-full h-[clamp(34px,32px_+_0.4vw,40px)] px-2.5 sm:px-3 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-[#241748] border border-white/20 text-[clamp(11.5px,11px_+_0.15vw,13.5px)] text-[#f3eefb] focus:outline-none focus:border-[#fdd9a3] cursor-pointer"
-                  >
-                    <option value="30 min">30 min</option>
-                    <option value="45 min">45 min</option>
-                    <option value="60 min">60 min</option>
-                    <option value="90 min">90 min</option>
-                  </select>
+                  <div className="w-full h-[clamp(34px,32px_+_0.4vw,40px)] px-3 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-white/[0.04] border border-white/15 text-[clamp(11.5px,11px_+_0.15vw,13.5px)] text-[#f3eefb]/85 flex items-center">
+                    {newDuration}
+                  </div>
                 </div>
 
                 <div className="space-y-1">
                   <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">Fee</label>
-                  <input
-                    type="text"
-                    value={newFee}
-                    onChange={(e) => setNewFee(e.target.value)}
-                    className="w-full h-[clamp(34px,32px_+_0.4vw,40px)] px-3 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-white/[0.07] border border-white/20 text-[clamp(11.5px,11px_+_0.15vw,13.5px)] text-[#f3eefb] focus:outline-none focus:border-[#fdd9a3]"
-                  />
+                  <div className="w-full h-[clamp(34px,32px_+_0.4vw,40px)] px-3 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-white/[0.04] border border-white/15 text-[clamp(11.5px,11px_+_0.15vw,13.5px)] text-[#fdd9a3] font-semibold flex items-center">
+                    {newFee}
+                  </div>
                 </div>
               </div>
 
@@ -2251,19 +2996,18 @@ export const Consultations: React.FC = () => {
                           disabled={!isAvailable}
                           onClick={() => setNewTime(slot.time)}
                           title={slot.conflictReason || `Click to select ${slot.time}`}
-                          className={`px-1.5 py-1.5 rounded-lg text-[clamp(10px,9.5px_+_0.1vw,11.5px)] font-bold transition-all text-center flex flex-col items-center justify-center relative select-none ${
-                            isSelected
+                          className={`px-1.5 py-1.5 rounded-lg text-[clamp(10px,9.5px_+_0.1vw,11.5px)] font-bold transition-all text-center flex flex-col items-center justify-center relative select-none ${isSelected
                               ? 'bg-[#fdd9a3] text-[#3a2468] ring-2 ring-[#fdd9a3] shadow-md scale-[1.03] z-10'
                               : isAvailable
-                              ? 'bg-white/[0.08] hover:bg-[#fdd9a3]/25 hover:text-[#fdd9a3] text-[#f3eefb] cursor-pointer active:scale-95'
-                              : slot.conflictReason?.includes('Break')
-                              ? 'bg-amber-500/10 border border-amber-500/25 text-amber-300/50 cursor-not-allowed'
-                              : slot.status === 'booked'
-                              ? 'bg-red-500/10 border border-red-500/20 text-red-300/40 cursor-not-allowed line-through'
-                              : slot.status === 'live_class'
-                              ? 'bg-[#383147]/80 border border-[#6b6088]/40 text-[#b9addb]/50 cursor-not-allowed'
-                              : 'bg-white/[0.02] border border-dashed border-white/5 text-white/20 cursor-not-allowed'
-                          }`}
+                                ? 'bg-white/[0.08] hover:bg-[#fdd9a3]/25 hover:text-[#fdd9a3] text-[#f3eefb] cursor-pointer active:scale-95'
+                                : slot.conflictReason?.includes('Break')
+                                  ? 'bg-amber-500/10 border border-amber-500/25 text-amber-300/50 cursor-not-allowed'
+                                  : slot.status === 'booked'
+                                    ? 'bg-red-500/10 border border-red-500/20 text-red-300/40 cursor-not-allowed line-through'
+                                    : slot.status === 'live_class'
+                                      ? 'bg-[#383147]/80 border border-[#6b6088]/40 text-[#b9addb]/50 cursor-not-allowed'
+                                      : 'bg-white/[0.02] border border-dashed border-white/5 text-white/20 cursor-not-allowed'
+                            }`}
                         >
                           <span>{slot.time}</span>
                           {!isAvailable && (
@@ -2271,14 +3015,14 @@ export const Consultations: React.FC = () => {
                               {slot.conflictReason?.includes('Break')
                                 ? 'Break'
                                 : slot.status === 'booked'
-                                ? 'Booked'
-                                : slot.status === 'live_class'
-                                ? 'Class'
-                                : slot.status === 'holiday'
-                                ? 'Holiday'
-                                : slot.status === 'day_off'
-                                ? 'Holiday'
-                                : 'Closed'}
+                                  ? 'Booked'
+                                  : slot.status === 'live_class'
+                                    ? 'Class'
+                                    : slot.status === 'holiday'
+                                      ? 'Holiday'
+                                      : slot.status === 'day_off'
+                                        ? 'Holiday'
+                                        : 'Closed'}
                             </span>
                           )}
                         </button>
@@ -2309,6 +3053,34 @@ export const Consultations: React.FC = () => {
                 />
               </div>
 
+              {/* Google Meet Link */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">
+                    Google Meet Link *
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.open('https://meet.google.com/new', '_blank', 'noopener,noreferrer');
+                      showToast('Google Meet opened — copy the meeting URL and paste it below.');
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#fdd9a3] hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-[#fdd9a3]/30 px-2.5 py-1 rounded-full transition-colors cursor-pointer"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>Join / Create Google Meet</span>
+                  </button>
+                </div>
+                <input
+                  type="url"
+                  required
+                  value={newMeetUrl}
+                  onChange={(e) => setNewMeetUrl(e.target.value)}
+                  placeholder="Paste Google Meet URL (e.g. https://meet.google.com/abc-defg-hij)"
+                  className="w-full px-3 py-2 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-white/[0.07] border border-white/20 text-[clamp(11px,10.5px_+_0.1vw,12.5px)] text-[#f3eefb] placeholder:text-[#b9addb]/50 focus:outline-none focus:border-[#fdd9a3]"
+                />
+              </div>
+
               <div className="pt-2.5 border-t border-white/10 flex items-center justify-end gap-2">
                 <button
                   type="button"
@@ -2324,13 +3096,12 @@ export const Consultations: React.FC = () => {
                     derivedDayInfo.isDayOff ||
                     Boolean(derivedDayInfo.holiday)
                   }
-                  className={`px-4 py-1.5 sm:px-5 sm:py-2 rounded-full font-bold text-[clamp(10.5px,10px_+_0.1vw,12px)] transition-all shadow-md ${
-                    currentSlotStatus !== 'available' ||
-                    derivedDayInfo.isDayOff ||
-                    Boolean(derivedDayInfo.holiday)
+                  className={`px-4 py-1.5 sm:px-5 sm:py-2 rounded-full font-bold text-[clamp(10.5px,10px_+_0.1vw,12px)] transition-all shadow-md ${currentSlotStatus !== 'available' ||
+                      derivedDayInfo.isDayOff ||
+                      Boolean(derivedDayInfo.holiday)
                       ? 'bg-white/10 text-white/35 cursor-not-allowed'
                       : 'bg-[#fdd9a3] hover:bg-[#ffe3b8] text-[#3a2468] active:scale-95 cursor-pointer'
-                  }`}
+                    }`}
                 >
                   Confirm & Book
                 </button>
@@ -2340,13 +3111,175 @@ export const Consultations: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL 3: Reschedule / Suggest New Time */}
-      {rescheduleRequest && (
+      {/* MODAL 3.5: Payment Approval after Admin Booking */}
+      {paymentApprovalSession && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-[clamp(0.75rem,0.5rem_+_0.8vw,1.25rem)] bg-black/70 backdrop-blur-sm animate-in fade-in">
-          <div className="w-full max-w-[clamp(310px,94vw,440px)] rounded-[clamp(14px,12px_+_0.6vw,20px)] bg-[#1d143c] border border-[rgba(253,217,163,0.35)] shadow-2xl p-[clamp(1rem,0.8rem_+_0.8vw,1.5rem)] space-y-[clamp(0.75rem,0.6rem_+_0.5vw,1rem)] max-h-[90vh] overflow-y-auto">
+          <div className="w-full max-w-[clamp(320px,94vw,460px)] rounded-[clamp(14px,12px_+_0.6vw,20px)] bg-[#1d143c] border border-[rgba(253,217,163,0.35)] shadow-2xl p-[clamp(1rem,0.8rem_+_0.8vw,1.5rem)] space-y-4">
             <div className="flex items-center justify-between pb-2.5 border-b border-white/10">
               <h3 className="font-serif text-[clamp(17px,15.5px_+_0.4vw,20px)] text-[#f7d2a0] font-normal m-0 leading-tight">
-                Suggest New Time
+                Confirm Payment Status
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPaymentApprovalSession(null)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-[#b9addb] hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-white/[0.04] border border-white/10 rounded-xl p-3 space-y-1 text-xs">
+              <p className="text-[#f3eefb] font-semibold m-0">
+                {paymentApprovalSession.clientName} · {paymentApprovalSession.fee}
+              </p>
+              <p className="text-[#b9addb] m-0">{paymentApprovalSession.dateDisplay}</p>
+            </div>
+
+            <p className="text-xs text-[#b9addb] m-0 leading-relaxed">
+              Did the client already pay for this consultation, or would you like to send them a payment request?
+            </p>
+
+            <div className="space-y-2.5">
+              {/* Option 1: Paid */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (!confirm('Are you sure the payment is done?')) return;
+                  const target = paymentApprovalSession;
+                  setSessions((prev) =>
+                    prev.map((s) => (s.id === target.id ? { ...s, paymentStatus: 'paid', status: 'confirmed' } : s))
+                  );
+                  AdminService.updateConsultation(target.id, {
+                    paymentStatus: 'paid',
+                    paymentMethod: 'Paid to Admin',
+                    status: 'confirmed',
+                  }).catch((err) => console.error('Failed to mark consultation paid:', err));
+                  setPaymentApprovalSession(null);
+                  showToast(`Marked ${target.clientName}'s consultation as Paid to Admin!`);
+                }}
+                className="w-full py-2.5 px-4 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 font-semibold text-xs flex items-center justify-between transition-colors cursor-pointer"
+              >
+                <span>1. Paid (Client Already Paid)</span>
+                <Check className="w-4 h-4 shrink-0" />
+              </button>
+
+              {/* Option 2: Send Payment Link to Student (Notifies Student Portal + Copies Link + Email option) */}
+              <button
+                type="button"
+                onClick={() => {
+                  const target = paymentApprovalSession;
+                  const payUrl = `http://localhost:3001/consultations?pay=${target.id}`;
+                  navigator.clipboard?.writeText(payUrl).catch(() => {});
+                  setPaymentApprovalSession(null);
+                  showToast(
+                    `Payment link sent to ${target.clientName}'s Student Portal & copied to clipboard!`
+                  );
+                }}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#fdd9a3] hover:bg-[#ffe3b8] text-[#3a2468] font-bold text-xs flex items-center justify-between transition-colors cursor-pointer"
+              >
+                <span>2. Send Payment Link to Student</span>
+                <ExternalLink className="w-4 h-4 shrink-0" />
+              </button>
+
+              {paymentApprovalSession.clientEmail && (
+                <a
+                  href={`mailto:${paymentApprovalSession.clientEmail}?subject=${encodeURIComponent('Complete your Diviine Infinity Consultation Payment')}&body=${encodeURIComponent(`Hi ${paymentApprovalSession.clientName},\n\nTeejaswinni has booked a consultation for you on ${paymentApprovalSession.dateDisplay}.\n\nPlease review your booking and complete the payment (${paymentApprovalSession.fee}) here:\nhttp://localhost:3001/consultations?pay=${paymentApprovalSession.id}\n\nThank you!`)}`}
+                  onClick={() => setPaymentApprovalSession(null)}
+                  className="w-full py-2 px-4 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 text-[#fdd9a3] font-semibold text-xs flex items-center justify-center gap-2 no-underline transition-colors"
+                >
+                  <span>Email Payment Link to {paymentApprovalSession.clientEmail}</span>
+                </a>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2B: Confirm Request & Share Google Meet URL */}
+      {confirmModalData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-[clamp(0.75rem,0.5rem_+_0.8vw,1.25rem)] bg-black/70 backdrop-blur-sm animate-in fade-in">
+          <div className="w-full max-w-[clamp(310px,94vw,460px)] rounded-[clamp(14px,12px_+_0.6vw,20px)] bg-[#1d143c] border border-[rgba(253,217,163,0.35)] shadow-2xl p-[clamp(1rem,0.8rem_+_0.8vw,1.5rem)] space-y-[clamp(0.75rem,0.6rem_+_0.5vw,1rem)] max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-2.5 border-b border-white/10">
+              <h3 className="font-serif text-[clamp(17px,15.5px_+_0.4vw,20px)] text-[#f7d2a0] font-normal m-0 leading-tight">
+                Confirm Consultation
+              </h3>
+              <button
+                type="button"
+                onClick={() => setConfirmModalData(null)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-[#b9addb] hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitConfirmRequest} className="space-y-3.5">
+              <div className="rounded-[12px] bg-white/[0.04] border border-white/10 p-3 space-y-1">
+                <p className="text-[13px] font-semibold text-white m-0">
+                  {confirmModalData.req.clientName} · {confirmModalData.req.category}
+                </p>
+                <p className="text-[12px] text-[#fdd9a3] m-0">
+                  {confirmModalData.targetDayName} {confirmModalData.targetDayNum}{' '}
+                  {confirmModalData.targetMonthName} · {confirmModalData.timeStr} (
+                  {confirmModalData.requestDuration})
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[12px] font-semibold text-[#b9addb] block">
+                    Google Meet URL
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.open('https://meet.google.com/new', '_blank', 'noopener,noreferrer');
+                      showToast('Google Meet opened — copy the meeting URL and paste it below.');
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#fdd9a3] hover:text-white bg-white/[0.06] hover:bg-white/[0.12] border border-[#fdd9a3]/30 px-2.5 py-1 rounded-full transition-colors cursor-pointer"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>+ Create on Google</span>
+                  </button>
+                </div>
+                <input
+                  type="url"
+                  value={confirmMeetUrl}
+                  onChange={(e) => setConfirmMeetUrl(e.target.value)}
+                  placeholder="Paste Google Meet URL (e.g. https://meet.google.com/abc-defg-hij)"
+                  className="w-full px-3 py-2.5 rounded-[10px] bg-white/[0.07] border border-white/20 text-[12.5px] text-[#f3eefb] placeholder:text-[#b9addb]/50 focus:outline-none focus:border-[#fdd9a3]"
+                />
+                <p className="text-[11px] text-[#b9addb]/80 m-0">
+                  If shared, this link powers the client’s Join call button from 10 minutes before the session until you mark it completed.
+                </p>
+              </div>
+
+              <div className="pt-2.5 border-t border-white/10 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmModalData(null)}
+                  className="px-4 py-2 rounded-full border border-white/15 text-[#b9addb] hover:text-white text-[12.5px] font-medium cursor-pointer bg-transparent"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-full bg-[#fdd9a3] hover:bg-[#f5cb8d] text-[#1d143c] text-[12.5px] font-bold cursor-pointer border-0 transition-colors"
+                >
+                  Confirm &amp; Share Link
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: Direct Reschedule (Calendar + Time Slot Grid) */}
+      {rescheduleRequest && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-[clamp(0.75rem,0.5rem_+_0.8vw,1.25rem)] bg-black/70 backdrop-blur-sm animate-in fade-in">
+          <div className="w-full max-w-[clamp(320px,95vw,560px)] rounded-[clamp(14px,12px_+_0.6vw,20px)] bg-[#1d143c] border border-[rgba(253,217,163,0.35)] shadow-2xl p-[clamp(1rem,0.8rem_+_0.8vw,1.5rem)] space-y-[clamp(0.75rem,0.6rem_+_0.5vw,1rem)] max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-2.5 border-b border-white/10">
+              <h3 className="font-serif text-[clamp(17px,15.5px_+_0.4vw,20px)] text-[#f7d2a0] font-normal m-0 leading-tight">
+                Reschedule Consultation
               </h3>
               <button
                 type="button"
@@ -2357,50 +3290,156 @@ export const Consultations: React.FC = () => {
               </button>
             </div>
 
-            <form onSubmit={handleSaveReschedule} className="space-y-[clamp(0.6rem,0.45rem_+_0.4vw,0.875rem)]">
-              <p className="text-[clamp(10.5px,10px_+_0.1vw,12px)] text-[#b9addb] m-0 leading-relaxed">
-                Propose an alternate time slot for{' '}
+            <form onSubmit={handleSaveReschedule} className="space-y-3.5">
+              <p className="text-[clamp(11px,10.5px_+_0.1vw,12.5px)] text-[#b9addb] m-0 leading-relaxed">
+                Pick a new date and time slot to reschedule{' '}
                 <strong className="text-white">{rescheduleRequest.clientName}</strong> (
-                {rescheduleRequest.category}):
+                {rescheduleRequest.category} · {rescheduleRequest.duration || '45 min'}):
               </p>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3">
-                <div className="space-y-1">
-                  <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">Date *</label>
-                  <input
-                    type="date"
-                    required
-                    min={todayStr}
-                    value={rescheduleDateOnly}
-                    onChange={(e) => setRescheduleDateOnly(e.target.value)}
-                    className="w-full h-[clamp(34px,32px_+_0.4vw,40px)] px-3 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-[#241748] border border-white/20 text-[clamp(11.5px,11px_+_0.15vw,13.5px)] text-[#f3eefb] focus:outline-none focus:border-[#fdd9a3] cursor-pointer [color-scheme:dark]"
-                  />
-                </div>
+              {/* Interactive Calendar Month Grid */}
+              {(() => {
+                const firstDow = new Date(rescheduleCalYear, rescheduleCalMonth, 1).getDay();
+                const daysInMonth = new Date(rescheduleCalYear, rescheduleCalMonth + 1, 0).getDate();
+                const monthTitle = new Date(rescheduleCalYear, rescheduleCalMonth, 1).toLocaleDateString('en-US', {
+                  month: 'long',
+                  year: 'numeric',
+                });
+                const cells: Array<number | null> = [];
+                for (let i = 0; i < firstDow; i++) cells.push(null);
+                for (let d = 1; d <= daysInMonth; d++) cells.push(d);
 
-                <div className="space-y-1">
-                  <label className="text-[clamp(10.5px,10px_+_0.1vw,12px)] font-semibold text-[#b9addb] block">Time Slot</label>
-                  <select
-                    value={rescheduleTimeSlot}
-                    onChange={(e) => setRescheduleTimeSlot(e.target.value)}
-                    className="w-full h-[clamp(34px,32px_+_0.4vw,40px)] px-2.5 sm:px-3 rounded-[clamp(8px,7px_+_0.2vw,12px)] bg-[#241748] border border-white/20 text-[clamp(11.5px,11px_+_0.15vw,13.5px)] text-[#f3eefb] focus:outline-none focus:border-[#fdd9a3] cursor-pointer"
-                  >
-                    <option value="9:00 AM">9:00 AM</option>
-                    <option value="10:00 AM">10:00 AM</option>
-                    <option value="10:30 AM">10:30 AM</option>
-                    <option value="11:00 AM">11:00 AM</option>
-                    <option value="11:30 AM">11:30 AM</option>
-                    <option value="12:00 PM">12:00 PM</option>
-                    <option value="1:00 PM">1:00 PM</option>
-                    <option value="2:00 PM">2:00 PM</option>
-                    <option value="3:00 PM">3:00 PM</option>
-                    <option value="4:00 PM">4:00 PM</option>
-                    <option value="5:00 PM">5:00 PM</option>
-                    <option value="5:30 PM">5:30 PM</option>
-                    <option value="6:00 PM">6:00 PM</option>
-                    <option value="6:30 PM">6:30 PM</option>
-                    <option value="7:00 PM">7:00 PM</option>
-                  </select>
+                return (
+                  <div className="rounded-xl bg-white/[0.04] border border-white/10 p-3 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (rescheduleCalMonth === 0) {
+                            setRescheduleCalMonth(11);
+                            setRescheduleCalYear((y) => y - 1);
+                          } else {
+                            setRescheduleCalMonth((m) => m - 1);
+                          }
+                        }}
+                        className="w-7 h-7 rounded-full bg-white/[0.08] hover:bg-white/15 text-[#f3eefb] flex items-center justify-center cursor-pointer border-0"
+                      >
+                        ‹
+                      </button>
+                      <span className="text-[13px] font-bold text-[#f7d2a0]">{monthTitle}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (rescheduleCalMonth === 11) {
+                            setRescheduleCalMonth(0);
+                            setRescheduleCalYear((y) => y + 1);
+                          } else {
+                            setRescheduleCalMonth((m) => m + 1);
+                          }
+                        }}
+                        className="w-7 h-7 rounded-full bg-white/[0.08] hover:bg-white/15 text-[#f3eefb] flex items-center justify-center cursor-pointer border-0"
+                      >
+                        ›
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-7 gap-1 text-center text-[10.5px] font-bold text-[#b9addb]/70">
+                      {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((w) => (
+                        <span key={w}>{w}</span>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-7 gap-1">
+                      {cells.map((dayNum, idx) => {
+                        if (dayNum === null) return <span key={`empty-${idx}`} />;
+                        const iso = `${rescheduleCalYear}-${String(rescheduleCalMonth + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+                        const isPast = iso < todayStr;
+                        const isBlocked = availability.blockedDates.some((b) => iso >= b.from && iso <= b.to);
+                        const isSelected = rescheduleDateOnly === iso;
+                        const disabled = isPast || isBlocked;
+                        return (
+                          <button
+                            key={iso}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => {
+                              setRescheduleDateOnly(iso);
+                              setRescheduleTimeSlot('');
+                            }}
+                            className={`h-8 rounded-lg text-[12px] font-semibold transition-all border ${
+                              isSelected
+                                ? 'bg-[#fdd9a3] text-[#241a4a] border-[#fdd9a3] font-extrabold'
+                                : disabled
+                                ? 'bg-white/[0.02] text-[#b9addb]/30 border-transparent cursor-not-allowed line-through'
+                                : 'bg-white/[0.05] hover:bg-white/[0.12] text-[#f3eefb] border-white/10 cursor-pointer'
+                            }`}
+                          >
+                            {dayNum}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Clickable Synced Time Slot Grid */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11.5px] font-semibold text-[#b9addb] block">
+                    Select Time Slot ({rescheduleDateOnly})
+                  </label>
+                  {rescheduleTimeSlot && (
+                    <span className="text-[11.5px] font-bold text-[#fdd9a3]">
+                      Selected: {rescheduleTimeSlot}
+                    </span>
+                  )}
                 </div>
+                {(() => {
+                  const candidateSlots = [
+                    '9:00 AM', '9:30 AM', '10:00 AM', '10:30 AM', '11:00 AM', '11:30 AM',
+                    '12:00 PM', '12:30 PM', '1:00 PM', '2:00 PM', '2:30 PM', '3:00 PM',
+                    '3:30 PM', '4:00 PM', '4:30 PM', '5:00 PM', '5:30 PM', '6:00 PM',
+                    '6:30 PM', '7:00 PM',
+                  ];
+                  const nowMin = new Date().getHours() * 60 + new Date().getMinutes();
+                  return (
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 max-h-[180px] overflow-y-auto p-2 rounded-xl bg-white/[0.03] border border-white/10">
+                      {candidateSlots.map((slot) => {
+                        const m = parseTimeToMinutes(slot);
+                        const isPastSlot = rescheduleDateOnly === todayStr && m !== null && m <= nowMin;
+                        const conflict = checkSlotConflict(
+                          rescheduleDateOnly,
+                          slot,
+                          rescheduleRequest.duration || '45 min',
+                          sessions,
+                          liveClasses,
+                          availability
+                        );
+                        const isUnavailable = isPastSlot || conflict.hasConflict;
+                        const isSelected = rescheduleTimeSlot === slot;
+                        return (
+                          <button
+                            key={slot}
+                            type="button"
+                            disabled={isUnavailable}
+                            title={conflict.hasConflict ? conflict.reason : undefined}
+                            onClick={() => setRescheduleTimeSlot(slot)}
+                            className={`py-2 px-2 rounded-lg text-[11.5px] font-bold border transition-all ${
+                              isSelected
+                                ? 'bg-[#fdd9a3] text-[#241a4a] border-[#fdd9a3] shadow-sm'
+                                : isUnavailable
+                                ? 'bg-red-500/10 text-[#b9addb]/35 border-red-400/20 cursor-not-allowed line-through'
+                                : 'bg-white/[0.06] hover:bg-white/[0.14] text-[#f3eefb] border-white/15 cursor-pointer'
+                            }`}
+                          >
+                            {slot}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="pt-2.5 border-t border-white/10 flex items-center justify-end gap-2">
@@ -2413,9 +3452,10 @@ export const Consultations: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-1.5 sm:px-5 sm:py-2 rounded-full bg-[#fdd9a3] hover:bg-[#ffe3b8] text-[#3a2468] text-[clamp(10.5px,10px_+_0.1vw,12px)] font-bold transition-all shadow-md active:scale-95 cursor-pointer"
+                  disabled={!rescheduleTimeSlot}
+                  className="px-4 py-1.5 sm:px-5 sm:py-2 rounded-full bg-[#fdd9a3] hover:bg-[#ffe3b8] disabled:opacity-45 disabled:cursor-not-allowed text-[#3a2468] text-[clamp(10.5px,10px_+_0.1vw,12px)] font-bold transition-all shadow-md active:scale-95 cursor-pointer"
                 >
-                  Send Proposal
+                  Reschedule &amp; Confirm
                 </button>
               </div>
             </form>

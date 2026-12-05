@@ -29,7 +29,7 @@ export class PaymentsController {
         });
         return;
       }
-      const order = PaymentsService.verifyAndCompletePayment(
+      const order = await PaymentsService.verifyAndCompletePayment(
         orderId,
         gatewayOrderId,
         gatewayPaymentId,
@@ -44,7 +44,7 @@ export class PaymentsController {
   static async getMyOrders(req: Request, res: Response): Promise<void> {
     try {
       const studentId = req.user!.id;
-      const orders = PaymentsService.getStudentOrders(studentId);
+      const orders = await PaymentsService.getStudentOrders(studentId);
       res.status(200).json({ success: true, data: orders });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -53,10 +53,40 @@ export class PaymentsController {
 
   static async getAllOrders(_req: Request, res: Response): Promise<void> {
     try {
-      const orders = PaymentsService.getAllOrders();
+      const orders = await PaymentsService.getAllOrders();
       res.status(200).json({ success: true, data: orders });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  static async updateOrderStatus(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const { status } = req.body as {
+        status?: 'paid' | 'pending' | 'failed' | 'refund_initiated' | 'refunded';
+      };
+      if (!status || !['paid', 'pending', 'failed', 'refund_initiated', 'refunded'].includes(status)) {
+        res.status(400).json({ success: false, error: 'Valid status is required.' });
+        return;
+      }
+      const updated = await PaymentsService.updateOrderStatus(id as string, status);
+      res.status(200).json({ success: true, data: updated });
+    } catch (err: any) {
+      res.status(400).json({ success: false, error: err.message });
+    }
+  }
+
+  static async razorpayWebhook(req: Request, res: Response): Promise<void> {
+    try {
+      const event = String(req.body?.event || '');
+      const paymentId =
+        req.body?.payload?.refund?.entity?.payment_id ||
+        req.body?.payload?.payment?.entity?.id;
+      const result = await PaymentsService.handleRazorpayWebhook(event, paymentId);
+      res.status(200).json({ success: true, data: result });
+    } catch (err: any) {
+      res.status(400).json({ success: false, error: err.message });
     }
   }
 }

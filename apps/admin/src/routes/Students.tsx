@@ -1,7 +1,8 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AdminSidebar } from '../components/AdminSidebar';
 import { AdminHeader } from '../components/AdminHeader';
+import { AdminService } from '../services/admin.service';
 import {
   IconRevenue,
   IconTrendingUp,
@@ -53,183 +54,84 @@ export interface Student {
   accessUntil?: string;
 }
 
-export const INITIAL_STUDENTS: Student[] = [
-  {
-    id: 'STU-1042',
-    name: 'Rohit Menon',
-    avatar: 'RM',
-    phone: '+91 98450 12xxx',
-    email: 'rohit.menon@example.com',
-    course: 'Numerology Foundations',
-    progress: 12,
-    paymentStatus: 'Paid',
-    lastActive: 'Today',
-    enrolledDate: '28 Oct 2026',
-    notes: 'Very enthusiastic in live Q&A session.',
-    dob: '12 Aug 1994',
-    gender: 'Male',
-    occupation: 'Senior UX Consultant',
-    language: 'English',
-    city: 'Bengaluru',
-    state: 'Karnataka',
-    pincode: '560038',
-    address: '18, 12th Main, HAL 2nd Stage, Indiranagar, Bengaluru, Karnataka 560038',
-    foundUs: 'Google Search · Numerology Workshop',
-    coursesCount: 1,
-    totalPaid: '₹14,999',
-    accessUntil: 'Oct 2027',
-  },
-  {
-    id: 'STU-1041',
-    name: 'Shalini Iyer',
-    avatar: 'SI',
-    phone: '+91 99001 45xxx',
-    email: 'shalini.iyer@example.com',
-    course: 'Numerology Foundations',
-    progress: 8,
-    paymentStatus: 'Paid',
-    lastActive: 'Today',
-    enrolledDate: '28 Oct 2026',
-    notes: 'Completed onboarding module successfully.',
-  },
-  {
-    id: 'STU-1037',
-    name: 'Priya Sharma',
-    avatar: 'PS',
-    phone: '+91 98861 30xxx',
-    email: 'priya.sharma@example.com',
-    course: 'Numerology Foundations',
-    additionalCoursesCount: 1,
-    progress: 64,
-    paymentStatus: 'Paid',
-    lastActive: 'Yesterday',
-    enrolledDate: '19 Oct 2026',
-    notes: 'Requested certificate information for Masterclass.',
-    dob: '14 Mar 1992',
-    gender: 'Female',
-    occupation: 'Interior designer',
-    language: 'English',
-    city: 'Bengaluru',
-    state: 'Karnataka',
-    pincode: '560038',
-    address: '42, 5th Cross, Indiranagar, Bengaluru, Karnataka 560038',
-    foundUs: 'Instagram · free Life Path calculator',
-    coursesCount: 2,
-    totalPaid: '₹42,497',
-    accessUntil: 'Oct 2027',
-  },
-  {
-    id: 'STU-1029',
-    name: 'Ananya Rao',
-    avatar: 'AR',
-    phone: '+91 97411 33491',
-    email: 'ananya.rao@example.com',
-    course: 'Numerology Foundations',
-    additionalCoursesCount: 1,
-    progress: 92,
-    paymentStatus: 'Paid',
-    lastActive: 'Yesterday',
-    enrolledDate: '14 Sep 2026',
-    notes: 'High performer. Submitted 5-star review.',
-    dob: '18 Nov 1994',
-    gender: 'Female',
-    occupation: 'Architect & Numerology Enthusiast',
-    language: 'English, Kannada',
-    city: 'Bengaluru',
-    state: 'Karnataka',
-    pincode: '560001',
-    address: '14/2, MG Road, Bengaluru, Karnataka 560001',
-    foundUs: 'Instagram · free Life Path calculator',
-    coursesCount: 2,
-    totalPaid: '₹34,998',
-    accessUntil: 'Sep 2027',
-  },
-  {
-    id: 'STU-1024',
-    name: 'Kavya Shetty',
-    avatar: 'KS',
-    phone: '+91 90080 77xxx',
-    email: 'kavya.shetty@example.com',
-    course: 'Numerology Foundations',
-    progress: 34,
-    paymentStatus: 'Paid',
-    lastActive: '18 days ago',
-    enrolledDate: '02 Sep 2026',
-    notes: 'Inactive. Reminded on WhatsApp.',
-  },
-  {
-    id: 'STU-1022',
-    name: 'Arjun Nair',
-    avatar: 'AN',
-    phone: '+91 98860 21xxx',
-    email: 'arjun.nair@example.com',
-    course: 'Numerology Foundations',
-    progress: 41,
-    paymentStatus: 'Pending',
-    lastActive: '16 days ago',
-    enrolledDate: '28 Aug 2026',
-    notes: 'Second installment pending ₹7,999.',
-  },
-  {
-    id: 'STU-1019',
-    name: 'Meera Joshi',
-    avatar: 'MJ',
-    phone: '+91 99160 54xxx',
-    email: 'meera.joshi@example.com',
-    course: 'Advanced Chart Reading & Remedies',
-    progress: 22,
-    paymentStatus: 'Pending',
-    lastActive: '15 days ago',
-    enrolledDate: '24 Aug 2026',
-    notes: 'Awaiting UPI confirmation.',
-  },
-  {
-    id: 'STU-1016',
-    name: 'Sanjay Kulkarni',
-    avatar: 'SK',
-    phone: '+91 96320 88xxx',
-    email: 'sanjay.kulkarni@example.com',
-    course: 'Numerology Foundations',
-    additionalCoursesCount: 1,
-    progress: 55,
-    paymentStatus: 'Paid',
-    lastActive: '14 days ago',
-    enrolledDate: '20 Aug 2026',
-    notes: 'Completed 6 out of 10 modules.',
-  },
-  {
-    id: 'STU-1011',
-    name: 'Meghana Gowda',
-    avatar: 'MG',
-    phone: '+91 99459 10xxx',
-    email: 'meghana.gowda@example.com',
-    course: 'Numerology Foundations',
-    progress: 100,
-    paymentStatus: 'Paid',
-    lastActive: '3 days ago',
-    enrolledDate: '11 Aug 2026',
-    notes: 'Graduated! Issued verified digital badge.',
-  },
-  {
-    id: 'STU-1004',
-    name: 'Rahul Mehta',
-    avatar: 'RM',
-    phone: '+91 98201 66xxx',
-    email: 'rahul.mehta@example.com',
-    course: 'Advanced Chart Reading & Remedies',
-    progress: 76,
-    paymentStatus: 'Refunded',
-    lastActive: '2 days ago',
-    enrolledDate: '30 Jul 2026',
-    notes: 'Requested refund due to schedule conflict.',
-  },
-];
+export const INITIAL_STUDENTS: Student[] = [];
 
 export const Students: React.FC = () => {
   const navigate = useNavigate();
 
   // State
   const [students, setStudents] = useState<Student[]>(INITIAL_STUDENTS);
+
+  useEffect(() => {
+    let mounted = true;
+    Promise.all([
+      AdminService.getStudents(),
+      AdminService.getConsultations().catch(() => []),
+    ])
+      .then(([rows, consults]) => {
+        if (!mounted || !Array.isArray(rows)) return;
+        const allConsults = Array.isArray(consults) ? consults : [];
+        const mapped: Student[] = rows.map((u: any) => {
+          const initials = (u.fullName || 'ST')
+            .trim()
+            .split(/\s+/)
+            .map((p: string) => p[0])
+            .join('')
+            .slice(0, 2)
+            .toUpperCase();
+          const userConsults = allConsults.filter((c: any) => c.userId === u.id || c.user?.id === u.id);
+          const consultReceiptIds = new Set(
+            userConsults.map((c: any) => String(c.receiptId || '').trim()).filter(Boolean)
+          );
+          const paidOrders = Array.isArray(u.orders)
+            ? u.orders.filter((o: any) => {
+                if (o.status !== 'paid' && o.status !== 'completed') return false;
+                if (o.courseId) return true;
+                const payId = String(o.razorpayPaymentId || o.gatewayPaymentId || '').trim();
+                if (payId && consultReceiptIds.has(payId)) return false;
+                if (String(o.title || o.courseTitle || '').toLowerCase().includes('consultation')) return false;
+                return true;
+              })
+            : [];
+          const paidConsults = userConsults.filter(
+            (c: any) => c.paymentStatus === 'paid' || c.paymentStatus === 'refund_initiated'
+          );
+          const refundedConsults = userConsults.filter((c: any) => c.paymentStatus === 'refunded');
+          const totalAmount =
+            paidOrders.reduce((acc: number, o: any) => acc + (Number(o.amount) || 0), 0) +
+            paidConsults.reduce((acc: number, c: any) => acc + (Number(c.amount) || 0), 0);
+          return {
+            id: u.id,
+            name: u.fullName || 'Student',
+            avatar: initials || 'ST',
+            phone: u.phoneNumber || '—',
+            email: u.email,
+            course: u.enrollments?.[0]?.course?.title || 'Not enrolled yet',
+            additionalCoursesCount: Math.max(0, (u.enrollments?.length || 0) - 1),
+            progress: 0,
+            paymentStatus:
+              totalAmount > 0 ? 'Paid' : refundedConsults.length > 0 ? 'Refunded' : 'Pending',
+            lastActive: u.updatedAt ? new Date(u.updatedAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Recently',
+            enrolledDate: u.createdAt ? new Date(u.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—',
+            dob: u.dateOfBirth || undefined,
+            gender: u.gender || undefined,
+            language: u.preferredLanguage || 'English',
+            city: u.city || undefined,
+            state: u.state || undefined,
+            pincode: u.pinCode || undefined,
+            coursesCount: u.enrollments?.length || 0,
+            totalPaid: `₹${totalAmount.toLocaleString('en-IN')}`,
+          };
+        });
+        setStudents(mapped);
+      })
+      .catch(() => {
+        if (mounted) setStudents([]);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCourse, setSelectedCourse] = useState('All courses');
   const [selectedPayment, setSelectedPayment] = useState('Any status');
@@ -302,6 +204,19 @@ export const Students: React.FC = () => {
         return 0; // Default: list order
       });
   }, [students, searchQuery, selectedCourse, selectedPayment, selectedActive, sortBy]);
+
+  const PAGE_SIZE = 10;
+  const [currentPage, setCurrentPage] = useState(1);
+  const totalPages = Math.max(1, Math.ceil(filteredStudents.length / PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedStudents = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredStudents.slice(start, start + PAGE_SIZE);
+  }, [filteredStudents, safePage]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, selectedCourse, selectedPayment, selectedActive, sortBy]);
 
   // Bulk Selection Handlers
   const handleSelectAll = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -749,7 +664,7 @@ export const Students: React.FC = () => {
                       </td>
                     </tr>
                   ) : (
-                    filteredStudents.map((student) => {
+                    paginatedStudents.map((student) => {
                       const isSelected = selectedIds.includes(student.id);
                       return (
                         <tr
@@ -932,51 +847,47 @@ export const Students: React.FC = () => {
               </table>
             </div>
 
-            {/* Pagination Row */}
-            <div className="p-4 border-t border-white/[0.12] flex flex-col sm:flex-row items-center justify-between gap-3 text-[13px] text-[#b9addb]">
-              <p>Showing 1–{filteredStudents.length} of {students.length} students</p>
+            {/* Pagination Row (only displayed when needed) */}
+            {totalPages > 1 && (
+              <div className="p-4 border-t border-white/[0.12] flex flex-col sm:flex-row items-center justify-between gap-3 text-[13px] text-[#b9addb]">
+                <p>
+                  Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filteredStudents.length)} of {filteredStudents.length} students
+                </p>
 
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled
-                  className="w-8 h-8 rounded-lg border border-white/10 flex items-center justify-center opacity-40 cursor-not-allowed text-[#b9addb]"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  className="w-8 h-8 rounded-lg bg-[#fdd9a3] text-[#3a2468] font-bold flex items-center justify-center text-[12.5px]"
-                >
-                  1
-                </button>
-                <button
-                  type="button"
-                  className="w-8 h-8 rounded-lg hover:bg-white/10 text-[#f3eefb] flex items-center justify-center text-[12.5px] cursor-pointer"
-                >
-                  2
-                </button>
-                <button
-                  type="button"
-                  className="w-8 h-8 rounded-lg hover:bg-white/10 text-[#f3eefb] flex items-center justify-center text-[12.5px] cursor-pointer"
-                >
-                  3
-                </button>
-                <span className="px-1 text-[#b9addb]">…</span>
-                <button
-                  type="button"
-                  className="w-8 h-8 rounded-lg hover:bg-white/10 text-[#f3eefb] flex items-center justify-center text-[12.5px] cursor-pointer"
-                >
-                  62
-                </button>
-                <button
-                  type="button"
-                  className="w-8 h-8 rounded-lg border border-white/10 hover:bg-white/10 flex items-center justify-center text-[#fdd9a3] cursor-pointer"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safePage === 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="w-8 h-8 rounded-lg border border-white/10 flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed hover:bg-white/10 text-[#fdd9a3] cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => (
+                    <button
+                      key={pageNum}
+                      type="button"
+                      onClick={() => setCurrentPage(pageNum)}
+                      className={`w-8 h-8 rounded-lg flex items-center justify-center text-[12.5px] cursor-pointer ${
+                        pageNum === safePage
+                          ? 'bg-[#fdd9a3] text-[#3a2468] font-bold'
+                          : 'hover:bg-white/10 text-[#f3eefb]'
+                      }`}
+                    >
+                      {pageNum}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={safePage === totalPages}
+                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                    className="w-8 h-8 rounded-lg border border-white/10 flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed hover:bg-white/10 text-[#fdd9a3] cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </main>
       </div>

@@ -2,7 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { AdminSidebar } from '../components/AdminSidebar';
 import { AdminHeader } from '../components/AdminHeader';
-import { INITIAL_STUDENTS, Student } from './Students';
+import { Student } from './Students';
+import { AdminService } from '../services/admin.service';
+import { printTaxInvoice } from '../utils/invoice';
 import {
   ChevronLeft,
   Phone,
@@ -26,78 +28,231 @@ export const StudentProfile: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
 
-  // Find student by ID or default to Priya Sharma (STU-1037)
-  const targetId = id || 'STU-1037';
-  const defaultStudent =
-    INITIAL_STUDENTS.find((s) => s.id === targetId) ||
-    INITIAL_STUDENTS.find((s) => s.id === 'STU-1037') ||
-    INITIAL_STUDENTS[0];
+  const targetId = id || '';
+
+  const EMPTY_STUDENT: Student = {
+    id: targetId || '—',
+    name: 'Loading...',
+    avatar: 'ST',
+    phone: '',
+    email: '',
+    course: 'Not enrolled',
+    progress: 0,
+    paymentStatus: 'Pending',
+    lastActive: '—',
+    enrolledDate: '—',
+    dob: '',
+    gender: '',
+    occupation: '',
+    language: 'English',
+    city: '',
+    state: '',
+    pincode: '',
+    address: '',
+    foundUs: '',
+    coursesCount: 0,
+    totalPaid: '₹0',
+    accessUntil: '—',
+  };
 
   // Component State
-  const [student, setStudent] = useState<Student>({
-    ...defaultStudent,
-    dob: defaultStudent.dob || '14 Mar 1992',
-    gender: defaultStudent.gender || 'Female',
-    occupation: defaultStudent.occupation || 'Interior designer',
-    language: defaultStudent.language || 'English',
-    city: defaultStudent.city || 'Bengaluru',
-    state: defaultStudent.state || 'Karnataka',
-    pincode: defaultStudent.pincode || '560038',
-    address: defaultStudent.address || '42, 5th Cross, Indiranagar, Bengaluru, Karnataka 560038',
-    foundUs: defaultStudent.foundUs || 'Instagram · free Life Path calculator',
-    coursesCount: defaultStudent.coursesCount || 2,
-    totalPaid: defaultStudent.totalPaid || '₹42,497',
-    accessUntil: defaultStudent.accessUntil || 'Oct 2027',
-  });
+  const [student, setStudent] = useState<Student>(EMPTY_STUDENT);
 
-  // Keep student state synced when targetId param changes
+  // Fetch real student from PostgreSQL
   useEffect(() => {
-    const s =
-      INITIAL_STUDENTS.find((item) => item.id === targetId) ||
-      INITIAL_STUDENTS.find((item) => item.id === 'STU-1037') ||
-      INITIAL_STUDENTS[0];
-    if (s) {
-      setStudent({
-        ...s,
-        dob: s.dob || '14 Mar 1992',
-        gender: s.gender || 'Female',
-        occupation: s.occupation || 'Interior designer',
-        language: s.language || 'English',
-        city: s.city || 'Bengaluru',
-        state: s.state || 'Karnataka',
-        pincode: s.pincode || '560038',
-        address: s.address || '42, 5th Cross, Indiranagar, Bengaluru, Karnataka 560038',
-        foundUs: s.foundUs || 'Instagram · free Life Path calculator',
-        coursesCount: s.coursesCount || 2,
-        totalPaid: s.totalPaid || '₹42,497',
-        accessUntil: s.accessUntil || 'Oct 2027',
-      });
-    }
+    if (!targetId) return;
+    let active = true;
+    AdminService.getStudentById(targetId)
+      .then((u: any) => {
+        if (!active || !u) return;
+        const name = u.fullName || u.name || u.email || 'Student';
+        const initials = name
+          .split(' ')
+          .filter(Boolean)
+          .map((n: string) => n[0])
+          .join('')
+          .slice(0, 2)
+          .toUpperCase() || 'ST';
+        const enrollments = u.enrollments || [];
+        const orders = u.orders || [];
+        const totalPaidNum = orders
+          .filter((o: any) => o.status === 'paid' || o.status === 'completed')
+          .reduce((acc: number, o: any) => acc + Number(o.amount || 0), 0);
+        const avgProgress =
+          enrollments.length > 0
+            ? Math.round(enrollments.reduce((acc: number, e: any) => acc + Number(e.progressPct || 0), 0) / enrollments.length)
+            : 0;
+
+        setStudent({
+          id: u.id,
+          name,
+          avatar: initials,
+          phone: u.phoneNumber || u.phone || '',
+          email: u.email || '',
+          course: enrollments[0]?.course?.title || 'Not enrolled',
+          progress: avgProgress,
+          paymentStatus: totalPaidNum > 0 ? 'Paid' : 'Pending',
+          lastActive: u.updatedAt ? new Date(u.updatedAt).toLocaleDateString() : '—',
+          enrolledDate: u.createdAt ? new Date(u.createdAt).toLocaleDateString() : '—',
+          dob: u.dateOfBirth || '',
+          gender: u.gender || '',
+          occupation: u.occupation || '',
+          language: u.preferredLanguage || u.language || 'English',
+          city: u.city || '',
+          state: u.state || '',
+          pincode: u.pinCode || u.pincode || '',
+          address: u.address || [u.city, u.state, u.pinCode].filter(Boolean).join(', '),
+          foundUs: u.foundUs || '',
+          coursesCount: enrollments.length,
+          totalPaid: `₹${totalPaidNum.toLocaleString('en-IN')}`,
+          accessUntil: enrollments[0]?.expiresAt
+            ? new Date(enrollments[0].expiresAt).toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })
+            : '—',
+        });
+      })
+      .catch((err: unknown) => console.error('Failed to fetch student profile:', err));
+    return () => {
+      active = false;
+    };
   }, [targetId]);
 
   const [activeTab, setActiveTab] = useState<
     'profile' | 'enrollments' | 'progress' | 'payments' | 'consultations' | 'notes'
   >('profile');
+  const [studentPayments, setStudentPayments] = useState<
+    Array<{
+      id: string;
+      title: string;
+      dateFormatted: string;
+      method: string;
+      invoiceNo: string;
+      amount: number;
+      status: 'Paid' | 'Pending' | 'Failed' | 'Refund Initiated' | 'Refunded';
+      invoiceSnapshot?: any;
+    }>
+  >([]);
+  const [studentConsultations, setStudentConsultations] = useState<
+    Array<{
+      id: string;
+      title: string;
+      date: string;
+      timeSlot: string;
+      durationMins: number;
+      format: string;
+      status: 'confirmed' | 'pending' | 'completed' | 'cancelled';
+      notes: string;
+    }>
+  >([]);
+
+  useEffect(() => {
+    if (!targetId) return;
+    let active = true;
+    Promise.all([
+      AdminService.getOrders().catch(() => []),
+      AdminService.getConsultations().catch(() => []),
+    ]).then(([orders, consultations]) => {
+      if (!active) return;
+      const mapStatus = (raw: unknown): 'Paid' | 'Pending' | 'Failed' | 'Refund Initiated' | 'Refunded' => {
+        const s = String(raw || '').toLowerCase();
+        if (s === 'refund_initiated') return 'Refund Initiated';
+        if (s === 'refunded') return 'Refunded';
+        if (s === 'failed') return 'Failed';
+        if (s === 'pending' || s === 'created') return 'Pending';
+        return 'Paid';
+      };
+
+      const consultationReceiptIds = new Set(
+        (Array.isArray(consultations) ? consultations : [])
+          .map((c: any) => String(c.receiptId || '').trim())
+          .filter(Boolean)
+      );
+
+      const orderRows = (Array.isArray(orders) ? orders : [])
+        .filter((o: any) => {
+          if (!(o.studentId === targetId || o.userId === targetId)) return false;
+          if (o.courseId) return true;
+          const payId = String(o.razorpayPaymentId || o.gatewayPaymentId || '').trim();
+          if (payId && consultationReceiptIds.has(payId)) return false;
+          if (String(o.title || o.courseTitle || '').toLowerCase().includes('consultation')) return false;
+          return true;
+        })
+        .map((o: any) => {
+          const snap = o.invoiceSnapshot || null;
+          const st = mapStatus(o.status);
+          const dt = new Date(o.createdAt || Date.now());
+          return {
+            id: o.id,
+            title: snap?.forTitle || o.title || o.courseTitle || 'Course Enrolment',
+            dateFormatted: snap?.dateFormatted || dt.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+            method: snap?.paymentMethod || o.paymentMethod || 'Razorpay',
+            invoiceNo: st === 'Paid' ? snap?.invoiceNo || o.invoiceNo || `INV-${String(o.id).slice(-4).toUpperCase()}` : 'Unavailable',
+            amount: Number(snap?.amount ?? o.amount ?? 0),
+            status: st,
+            invoiceSnapshot: snap,
+          };
+        });
+
+      const matchedConsultations = (Array.isArray(consultations) ? consultations : []).filter(
+        (c: any) => c.userId === targetId || c.user?.id === targetId
+      );
+
+      const consultRows = matchedConsultations.map((c: any) => {
+          const snap = c.invoiceSnapshot || null;
+          const st = mapStatus(c.paymentStatus || 'paid');
+          const dt = new Date(c.createdAt || c.date || Date.now());
+          return {
+            id: c.id,
+            title: snap?.forTitle || c.type || 'Numerology Consultation',
+            dateFormatted: snap?.dateFormatted || dt.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+            method: snap?.paymentMethod || c.paymentMethod || 'Razorpay',
+            invoiceNo: st === 'Paid' ? snap?.invoiceNo || c.receiptId || `INV-${String(c.id).slice(-4).toUpperCase()}` : 'Unavailable',
+            amount: Number(snap?.amount ?? c.amount ?? 0),
+            status: st,
+            invoiceSnapshot: snap,
+          };
+        });
+
+      const allPayments = [...orderRows, ...consultRows];
+      setStudentPayments(allPayments);
+      const combinedPaidNum = allPayments
+        .filter((p) => p.status === 'Paid' || p.status === 'Refund Initiated')
+        .reduce((acc, p) => acc + Number(p.amount || 0), 0);
+      setStudent((prev) => ({
+        ...prev,
+        totalPaid: `₹${combinedPaidNum.toLocaleString('en-IN')}`,
+        paymentStatus: combinedPaidNum > 0 ? 'Paid' : prev.paymentStatus,
+      }));
+      setStudentConsultations(
+        matchedConsultations.map((c: any) => ({
+          id: c.id,
+          title: c.type || c.topic || 'Numerology Consultation',
+          date: c.date || '—',
+          timeSlot: c.timeSlot || '—',
+          durationMins: Number(c.durationMins || 45),
+          format: c.format || 'Google Meet video call',
+          status:
+            c.status === 'completed'
+              ? 'completed'
+              : c.status === 'cancelled'
+              ? 'cancelled'
+              : c.status === 'confirmed'
+              ? 'confirmed'
+              : 'pending',
+          notes: c.notes || '',
+        }))
+      );
+    });
+    return () => {
+      active = false;
+    };
+  }, [targetId]);
 
   // Toast States
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
 
   // Notes state
-  const [notesList, setNotesList] = useState<Array<{ id: string; date: string; author: string; text: string }>>([
-    {
-      id: 'n-1',
-      date: '28 Oct 2026 · 11:30 AM',
-      author: 'Teejaswinni',
-      text: 'Very engaged during the Sunday Master Numbers session. Recommended remedies for Name vibration 5.',
-    },
-    {
-      id: 'n-2',
-      date: '19 Oct 2026 · 04:15 PM',
-      author: 'Admin Desk',
-      text: 'Requested verification digital certificate for Numerology Foundations upon completion.',
-    },
-  ]);
+  const [notesList, setNotesList] = useState<Array<{ id: string; date: string; author: string; text: string }>>([]);
   const [newNoteText, setNewNoteText] = useState('');
 
   const showToast = (msg: string) => {
@@ -213,7 +368,7 @@ export const StudentProfile: React.FC = () => {
                 <div className="border-l border-white/15 px-[18px]">
                   <p className="text-[12px] text-[#b9addb]">Paid</p>
                   <p className="font-serif text-[20px] text-[#f7d2a0] font-normal mt-0.5 leading-tight">
-                    {student.totalPaid || '₹42,497'}
+                    {student.totalPaid || '₹0'}
                   </p>
                 </div>
 
@@ -538,7 +693,7 @@ export const StudentProfile: React.FC = () => {
                     <div className="bg-white/[0.04] border border-white/[0.08] rounded-[10px] p-[12px_14px]">
                       <p className="text-[12.5px] text-[#b9addb]">Email</p>
                       <p className="text-[15px] text-[#f3eefb] font-medium mt-1 truncate">
-                        {student.email}
+                        {student.email || '—'}
                       </p>
                     </div>
 
@@ -546,7 +701,7 @@ export const StudentProfile: React.FC = () => {
                     <div className="bg-white/[0.04] border border-white/[0.08] rounded-[10px] p-[12px_14px]">
                       <p className="text-[12.5px] text-[#b9addb]">Mobile / WhatsApp</p>
                       <p className="text-[15px] text-[#f3eefb] font-medium mt-1">
-                        {student.phone}
+                        {student.phone || '—'}
                       </p>
                     </div>
 
@@ -554,7 +709,7 @@ export const StudentProfile: React.FC = () => {
                     <div className="bg-white/[0.04] border border-white/[0.08] rounded-[10px] p-[12px_14px]">
                       <p className="text-[12.5px] text-[#b9addb]">Date of birth</p>
                       <p className="text-[15px] text-[#f3eefb] font-medium mt-1">
-                        {student.dob || '14 Mar 1992'}
+                        {student.dob || '—'}
                       </p>
                     </div>
 
@@ -562,7 +717,7 @@ export const StudentProfile: React.FC = () => {
                     <div className="bg-white/[0.04] border border-white/[0.08] rounded-[10px] p-[12px_14px]">
                       <p className="text-[12.5px] text-[#b9addb]">Gender</p>
                       <p className="text-[15px] text-[#f3eefb] font-medium mt-1">
-                        {student.gender || 'Female'}
+                        {student.gender || '—'}
                       </p>
                     </div>
 
@@ -570,7 +725,7 @@ export const StudentProfile: React.FC = () => {
                     <div className="bg-white/[0.04] border border-white/[0.08] rounded-[10px] p-[12px_14px]">
                       <p className="text-[12.5px] text-[#b9addb]">Occupation</p>
                       <p className="text-[15px] text-[#f3eefb] font-medium mt-1 truncate">
-                        {student.occupation || 'Interior designer'}
+                        {student.occupation || '—'}
                       </p>
                     </div>
 
@@ -586,7 +741,7 @@ export const StudentProfile: React.FC = () => {
                     <div className="bg-white/[0.04] border border-white/[0.08] rounded-[10px] p-[12px_14px]">
                       <p className="text-[12.5px] text-[#b9addb]">City</p>
                       <p className="text-[15px] text-[#f3eefb] font-medium mt-1">
-                        {student.city || 'Bengaluru'}
+                        {student.city || '—'}
                       </p>
                     </div>
 
@@ -594,7 +749,7 @@ export const StudentProfile: React.FC = () => {
                     <div className="bg-white/[0.04] border border-white/[0.08] rounded-[10px] p-[12px_14px]">
                       <p className="text-[12.5px] text-[#b9addb]">State</p>
                       <p className="text-[15px] text-[#f3eefb] font-medium mt-1">
-                        {student.state || 'Karnataka'}
+                        {student.state || '—'}
                       </p>
                     </div>
 
@@ -602,7 +757,7 @@ export const StudentProfile: React.FC = () => {
                     <div className="bg-white/[0.04] border border-white/[0.08] rounded-[10px] p-[12px_14px]">
                       <p className="text-[12.5px] text-[#b9addb]">Pincode</p>
                       <p className="text-[15px] text-[#f3eefb] font-medium mt-1">
-                        {student.pincode || '560038'}
+                        {student.pincode || '—'}
                       </p>
                     </div>
                   </div>
@@ -613,7 +768,7 @@ export const StudentProfile: React.FC = () => {
                     <div className="bg-white/[0.04] border border-white/[0.08] rounded-[10px] p-[12px_14px]">
                       <p className="text-[12.5px] text-[#b9addb]">Address</p>
                       <p className="text-[15px] text-[#f3eefb] font-medium mt-1">
-                        {student.address || '42, 5th Cross, Indiranagar, Bengaluru, Karnataka 560038'}
+                        {student.address || '—'}
                       </p>
                     </div>
 
@@ -621,7 +776,7 @@ export const StudentProfile: React.FC = () => {
                     <div className="bg-white/[0.04] border border-white/[0.08] rounded-[10px] p-[12px_14px]">
                       <p className="text-[12.5px] text-[#b9addb]">How they found us</p>
                       <p className="text-[15px] text-[#f3eefb] font-medium mt-1">
-                        {student.foundUs || 'Instagram · free Life Path calculator'}
+                        {student.foundUs || '—'}
                       </p>
                     </div>
                   </div>
@@ -776,53 +931,80 @@ export const StudentProfile: React.FC = () => {
                         Payment History
                       </h2>
                       <p className="text-xs text-[#b9addb] mt-0.5">
-                        Total Amount Paid: <strong className="text-[#f7d2a0]">{student.totalPaid || '₹42,497'}</strong>
+                        Total Amount Paid: <strong className="text-[#f7d2a0]">{student.totalPaid || '₹0'}</strong>
                       </p>
                     </div>
                   </div>
 
                   <div className="space-y-3">
-                    <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm">
-                      <div>
-                        <p className="font-semibold text-[#f3eefb]">Numerology Foundations</p>
-                        <p className="text-xs text-[#b9addb]">19 Oct 2026 · UPI (Razorpay) · #TXN-90412</p>
+                    {studentPayments.length === 0 ? (
+                      <div className="p-6 rounded-xl bg-white/[0.03] border border-white/[0.08] text-center text-xs text-[#b9addb]">
+                        No payments recorded yet.
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span className="font-bold text-[#f7d2a0]">₹14,999</span>
-                        <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-[#3fd07a]/15 text-[#3fd07a]">
-                          Paid
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => showToast('Downloaded Invoice #INV-2026-881')}
-                          className="p-1.5 rounded-lg text-[#b9addb] hover:text-[#fdd9a3] transition-colors cursor-pointer"
-                          title="Download Invoice"
-                        >
-                          <Download className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm">
-                      <div>
-                        <p className="font-semibold text-[#f3eefb]">Advanced Chart Reading &amp; Remedies</p>
-                        <p className="text-xs text-[#b9addb]">20 Oct 2026 · Credit Card · #TXN-90488</p>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <span className="font-bold text-[#f7d2a0]">₹27,498</span>
-                        <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-[#3fd07a]/15 text-[#3fd07a]">
-                          Paid
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => showToast('Downloaded Invoice #INV-2026-894')}
-                          className="p-1.5 rounded-lg text-[#b9addb] hover:text-[#fdd9a3] transition-colors cursor-pointer"
-                          title="Download Invoice"
-                        >
-                          <Download className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
+                    ) : (
+                      studentPayments.map((p) => {
+                        const snap = p.invoiceSnapshot || null;
+                        return (
+                          <div
+                            key={p.id}
+                            className="p-3.5 rounded-xl bg-white/[0.04] border border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-sm"
+                          >
+                            <div>
+                              <p className="font-semibold text-[#f3eefb]">{p.title}</p>
+                              <p className="text-xs text-[#b9addb]">
+                                {p.dateFormatted} · {p.method} · {p.invoiceNo}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-3">
+                              <span className="font-bold text-[#f7d2a0]">
+                                ₹{p.amount.toLocaleString('en-IN')}
+                              </span>
+                              <span
+                                className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${
+                                  p.status === 'Paid'
+                                    ? 'bg-[#3fd07a]/15 text-[#3fd07a]'
+                                    : p.status === 'Pending'
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : p.status === 'Refund Initiated'
+                                    ? 'bg-orange-500/20 text-orange-300'
+                                    : p.status === 'Refunded'
+                                    ? 'bg-purple-500/20 text-purple-200'
+                                    : 'bg-red-500/20 text-red-300'
+                                }`}
+                              >
+                                {p.status}
+                              </span>
+                              {p.status === 'Paid' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    printTaxInvoice({
+                                      invoiceNo: p.invoiceNo,
+                                      dateFormatted: p.dateFormatted,
+                                      studentName: snap?.billedToName || student?.name || 'Student',
+                                      studentEmail: snap?.billedToEmail || student?.email || '—',
+                                      studentAddress: snap?.billedToAddress || student?.city || 'India',
+                                      method: p.method,
+                                      paymentId: snap?.paymentId || p.invoiceNo,
+                                      placeOfSupply: snap?.placeOfSupply || student?.city || 'Karnataka',
+                                      forTitle: p.title,
+                                      forSubtitle: snap?.forSubtitle || 'Diviine Infinity Service',
+                                      sacCode: snap?.sacCode || '999293',
+                                      amount: p.amount,
+                                      statusLabel: 'Paid',
+                                    })
+                                  }
+                                  className="p-1.5 rounded-lg text-[#b9addb] hover:text-[#fdd9a3] transition-colors cursor-pointer"
+                                  title="Download Invoice"
+                                >
+                                  <Download className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
                 </section>
               )}
@@ -831,26 +1013,53 @@ export const StudentProfile: React.FC = () => {
               {activeTab === 'consultations' && (
                 <section className="bg-white/[0.035] backdrop-blur-md border border-white/[0.12] rounded-[14px] p-[clamp(1rem,0.8rem_+_0.8vw,1.5rem)] shadow-[0_4px_24px_rgba(0,0,0,0.18)] min-w-0 space-y-4">
                   <h2 className="font-serif text-[clamp(1.2rem,1.1rem_+_0.5vw,1.5rem)] text-[#f7d2a0] font-normal tracking-wide">
-                    Private Consultations (1)
+                    Private Consultations ({studentConsultations.length})
                   </h2>
 
-                  <div className="p-4 rounded-xl bg-white/[0.04] border border-white/[0.08] space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-serif text-base text-[#f7d2a0]">
-                        Name Correction &amp; Career Alignment Session
-                      </h3>
-                      <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-[#3fd07a]/15 text-[#3fd07a]">
-                        Completed
-                      </span>
+                  {studentConsultations.length === 0 ? (
+                    <div className="p-6 rounded-xl bg-white/[0.03] border border-white/[0.08] text-center text-xs text-[#b9addb]">
+                      No consultations booked yet.
                     </div>
-                    <p className="text-xs text-[#b9addb]">
-                      Conducted on 22 Oct 2026 by Teejaswinni · 45 mins Zoom consultation
-                    </p>
-                    <p className="text-[13px] text-[#f3eefb]/90 bg-white/[0.02] p-3 rounded-lg border border-white/5">
-                      <strong>Prescribed Remedies:</strong> Recommended spelling tweak to align with vibration 5.
-                      Suggested wearing green tourmaline or emerald on Wednesdays. Life Path Number 7 insights delivered.
-                    </p>
-                  </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {studentConsultations.map((c) => (
+                        <div
+                          key={c.id}
+                          className="p-4 rounded-xl bg-white/[0.04] border border-white/[0.08] space-y-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <Link
+                              to={`/consultations/booking/${c.id}`}
+                              className="font-serif text-base text-[#f7d2a0] hover:underline no-underline"
+                            >
+                              {c.title}
+                            </Link>
+                            <span
+                              className={`text-xs font-bold px-2.5 py-0.5 rounded-full capitalize ${
+                                c.status === 'completed'
+                                  ? 'bg-[#3fd07a]/15 text-[#3fd07a]'
+                                  : c.status === 'confirmed'
+                                  ? 'bg-sky-500/20 text-sky-200'
+                                  : c.status === 'cancelled'
+                                  ? 'bg-red-500/20 text-red-300'
+                                  : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {c.status === 'confirmed' ? 'Booked' : c.status}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#b9addb]">
+                            {c.date} · {c.timeSlot} · {c.durationMins} min · {c.format}
+                          </p>
+                          {c.notes && (
+                            <p className="text-[13px] text-[#f3eefb]/90 bg-white/[0.02] p-3 rounded-lg border border-white/5">
+                              <strong>Client note:</strong> {c.notes}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </section>
               )}
 
@@ -882,18 +1091,24 @@ export const StudentProfile: React.FC = () => {
 
                   {/* Notes History */}
                   <div className="space-y-3 pt-2">
-                    {notesList.map((n) => (
-                      <div
-                        key={n.id}
-                        className="p-3.5 rounded-xl bg-white/[0.04] border border-white/[0.08] space-y-1"
-                      >
-                        <div className="flex items-center justify-between text-xs text-[#b9addb]">
-                          <span className="font-semibold text-[#fdd9a3]">{n.author}</span>
-                          <span>{n.date}</span>
-                        </div>
-                        <p className="text-[13px] text-[#f3eefb]/95">{n.text}</p>
+                    {notesList.length === 0 ? (
+                      <div className="p-6 rounded-xl bg-white/[0.03] border border-white/[0.08] text-center text-xs text-[#b9addb]">
+                        No internal staff notes yet.
                       </div>
-                    ))}
+                    ) : (
+                      notesList.map((n) => (
+                        <div
+                          key={n.id}
+                          className="p-3.5 rounded-xl bg-white/[0.04] border border-white/[0.08] space-y-1"
+                        >
+                          <div className="flex items-center justify-between text-xs text-[#b9addb]">
+                            <span className="font-semibold text-[#fdd9a3]">{n.author}</span>
+                            <span>{n.date}</span>
+                          </div>
+                          <p className="text-[13px] text-[#f3eefb]/95">{n.text}</p>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </section>
               )}

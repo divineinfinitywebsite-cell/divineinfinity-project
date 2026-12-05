@@ -19,6 +19,9 @@ export async function apiFetch<T>(endpoint: string, options: RequestInit = {}): 
   const data = await response.json();
 
   if (!response.ok) {
+    if (response.status === 401) {
+      adminAuthStore.clearSession();
+    }
     throw new Error(data.error || 'API Request failed');
   }
 

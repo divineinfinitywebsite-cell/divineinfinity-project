@@ -18,6 +18,7 @@ import { cmsRoutes } from './modules/cms/cms.routes';
 import { horoscopesRoutes } from './modules/horoscopes/horoscopes.routes';
 import { liveClassesRoutes } from './modules/live-classes/liveClasses.routes';
 import { whatsappRoutes } from './modules/whatsapp/whatsapp.routes';
+import { consultationsRoutes } from './modules/consultations/consultations.routes';
 
 export function createApp() {
   const app = express();
@@ -61,6 +62,7 @@ export function createApp() {
   app.use('/api/v1/horoscopes', horoscopesRoutes);
   app.use('/api/v1/live-classes', liveClassesRoutes);
   app.use('/api/v1/whatsapp', whatsappRoutes);
+  app.use('/api/v1/consultations', consultationsRoutes);
 
   // Global Error Handler
   app.use(errorHandler);
